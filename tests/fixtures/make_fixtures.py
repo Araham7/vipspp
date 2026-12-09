@@ -38,3 +38,13 @@ def chunk(kind, data):
 ihdr = struct.pack(">IIBBBBB", 20000, 20000, 8, 0, 0, 0, 0)
 with open("bomb.png", "wb") as f:
     f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"\x00" * 100)) + chunk(b"IEND", b""))
+
+# text metadata that must not survive: PNG tEXt/iTXt, JPEG comment + XMP
+SECRET = b"SECRET-NOTE-123"
+c = Image.new("RGB", (40, 30), (10, 20, 30))
+from PIL import PngImagePlugin
+info = PngImagePlugin.PngInfo()
+info.add_text("Comment", SECRET.decode())
+info.add_itxt("XML:com.adobe.xmp", "<x>" + SECRET.decode() + "</x>")
+c.save("comment.png", pnginfo=info)
+c.save("comment.jpg", quality=85, comment=SECRET, xmp=b"<x>" + SECRET + b"</x>")

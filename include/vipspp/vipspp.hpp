@@ -29,7 +29,7 @@
 #include <string>
 #include <string_view>
 
-#define VIPSPP_VERSION "0.1.0"
+#define VIPSPP_VERSION "0.1.1"
 
 namespace vipspp {
 

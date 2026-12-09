@@ -101,6 +101,25 @@ void checkQuality(int q, int lo, int hi, const char *name) {
         throw Error("vipspp: " + std::string(name) + " must be " + std::to_string(lo) + ".." + std::to_string(hi));
 }
 
+// keep=NONE is not enough everywhere: libvips 8.15's PNG writer still copies text comments
+// ("png-comment-N-Comment") into the output. Drop every private field ourselves before saving.
+VImage withoutPrivateFields(VImage img) {
+    static const char *const prefixes[] = {"png-comment", "exif", "xmp", "iptc", "gif-comment", "jpeg-thumbnail",
+                                           "photoshop", "heif-comment"};
+    gchar **fields = vips_image_get_fields(img.get_image());
+    std::vector<std::string> drop;
+    for (gchar **f = fields; f && *f; f++) {
+        std::string name(*f);
+        for (const char *p : prefixes)
+            if (name.rfind(p, 0) == 0) drop.push_back(name);
+    }
+    g_strfreev(fields);
+    if (drop.empty()) return img;
+    img = img.copy();  // a new header: the source image (maybe cached / shared) keeps its fields
+    for (const auto &name : drop) img.remove(name.c_str());
+    return img;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- formats
@@ -341,6 +360,7 @@ std::string Image::toBuffer() const {
         if (o.format != Format::Png && (in == VIPS_INTERPRETATION_RGB16 || in == VIPS_INTERPRETATION_GREY16))
             img = img.colourspace(in == VIPS_INTERPRETATION_GREY16 ? VIPS_INTERPRETATION_B_W : VIPS_INTERPRETATION_sRGB);
 
+        if (!s_->keepMetadata) img = withoutPrivateFields(img);
         auto opts = VImage::option();
         if (!s_->keepMetadata) {
 #if VIPSPP_VIPS_AT_LEAST(8, 15)

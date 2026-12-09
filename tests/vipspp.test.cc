@@ -133,6 +133,16 @@ int main() {
     check(hasExif(ex6), "fixture has EXIF");
     check(!hasExif(Image::load(ex6).toBuffer()), "EXIF removed by default");
     check(hasExif(Image::load(ex6).keepMetadata().toBuffer()), "keepMetadata keeps EXIF");
+    // text comments / XMP: libvips 8.15's PNG writer keeps comments even with keep=NONE
+    for (const char *src : {"comment.png", "comment.jpg"}) {
+        std::string in = fixture(src);
+        check(in.find("SECRET-NOTE") != std::string::npos, std::string(src) + " has a secret note");
+        for (Format f : {Format::Png, Format::Jpeg, Format::Webp}) {
+            std::string out = Image::load(in).toFormat(f).toBuffer();
+            check(out.find("SECRET-NOTE") == std::string::npos,
+                  std::string(src) + " -> " + toString(f) + ": comments and XMP removed");
+        }
+    }
 
     // ---- safety
     check(throws([&] { Image::load(fixture("bomb.png")); }), "20000x20000 PNG refused before decoding");
