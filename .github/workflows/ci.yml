@@ -1,0 +1,33 @@
+# Build + test on every push and pull request
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libvips
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libvips-dev libheif-plugin-aomenc
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build -j"$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Example + install
+        run: |
+          ./build/vipspp-resize tests/fixtures/landscape.jpg /tmp/out.webp 120 120
+          sudo cmake --install build
+          test -f /usr/local/lib/cmake/vipspp/vipsppConfig.cmake
