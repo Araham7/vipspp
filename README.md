@@ -73,9 +73,34 @@ supports(Format::Avif);                             // can this libvips write AV
 | `Cover` (default)  | 100x100, cropped to fill                | `c_fill`   |
 | `Inside`           | 100x75, nothing cropped                 | `c_fit`    |
 | `Fill`             | 100x100, stretched                      | `c_scale`  |
+| `Contain`          | 100x100, fitted inside + padded with `background` | `c_pad` |
 
 `Position` picks what survives a `Cover` crop: `Centre` (default), `Attention` (faces / skin,
-saturated colour, edges: libvips' smart crop) or `Entropy` (the busiest area).
+saturated colour, edges: libvips' smart crop), `Entropy` (the busiest area), or an edge / corner:
+`North`, `NorthEast`, `East`, ... `NorthWest`. `focus = Focus{x, y}` (0..1) crops around any point,
+e.g. a face found by your own detector.
+
+### Avatars and effects (0.2.0)
+
+```cpp
+// round avatar with an orange ring
+auto png = vipspp::Image::load(bytes).resize(160, 160).round(vipspp::RoundMax)
+               .border(6, *vipspp::parseColor("ff8c00")).png().toBuffer();
+// letters on a coloured square
+auto av = vipspp::Image::initials("AA", 160, {63, 81, 181}, {255, 255, 255}).webp().toBuffer();
+```
+
+| Method | What it does |
+|--------|--------------|
+| `round(radius)` / `round(RoundMax)` | rounded corners / circle, antialiased; adds transparency |
+| `border(width, color)` | frame that follows the rounding |
+| `crop(left, top, w, h)` | cut out a rectangle (clamped) |
+| `blur(sigma)` · `grayscale()` | effects |
+| `background(color)` | colour for transparent areas in JPEG output (default white) |
+| `Image::create(w, h, color)` | a plain image |
+| `Image::initials(text, size, bg, fg)` | text avatar (Pango; UTF-8, markup escaped) |
+| `analysisPixels(bytes, maxSide)` | small upright greyscale pixels for your own analysis (face detection ...) |
+| `parseColor("ff0000")` | `fff`, `ff0000`, `#ff000080`, `rgb:...`, `white`, `transparent`, ... |
 
 ### Formats
 

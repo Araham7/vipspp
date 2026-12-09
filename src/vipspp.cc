@@ -2,6 +2,8 @@
 
 #include <vips/vips8>
 
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <vector>
 
@@ -120,7 +122,103 @@ VImage withoutPrivateFields(VImage img) {
     return img;
 }
 
+// 8-bit sRGB with 3 bands, or 4 with alpha: what the drawing operations below expect
+VImage toRgb(VImage img) {
+    if (img.interpretation() != VIPS_INTERPRETATION_sRGB || img.format() != VIPS_FORMAT_UCHAR)
+        img = img.colourspace(VIPS_INTERPRETATION_sRGB);
+    if (img.format() != VIPS_FORMAT_UCHAR) img = img.cast(VIPS_FORMAT_UCHAR);
+    if (img.bands() == 2) img = img.colourspace(VIPS_INTERPRETATION_sRGB);  // grey + alpha
+    return img;
+}
+
+VImage withAlpha(const VImage &img) { return img.has_alpha() ? img : img.bandjoin_const({255}); }
+
+std::vector<double> rgba(Color c) { return {double(c.r), double(c.g), double(c.b), double(c.a)}; }
+
+// constant image, 4 bands sRGB
+VImage solid(int w, int h, Color c) {
+    return VImage::black(w, h).new_from_image(rgba(c)).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB)).cast(VIPS_FORMAT_UCHAR);
+}
+
+// antialiased 0..255 mask of a rounded rectangle (radius < 0: ellipse) of w x h
+VImage shapeMask(int w, int h, int radius) {
+    int ss = (std::int64_t(w) * h <= 1000000) ? 4 : (std::int64_t(w) * h <= 4000000 ? 2 : 1);  // supersampling
+    double W = w * ss, H = h * ss;
+    VImage xy = VImage::xyz(int(W), int(H)) + 0.5;  // pixel centres
+    VImage x = xy[0], y = xy[1];
+    VImage inside;
+    if (radius < 0) {
+        double rx = W / 2, ry = H / 2;
+        VImage d = ((x - rx) / rx).pow(2) + ((y - ry) / ry).pow(2);
+        inside = d <= 1.0;
+    } else {
+        double r = std::min<double>(radius * ss, std::min(W, H) / 2);
+        VImage dx = ((x - W / 2).abs() - (W / 2 - r));
+        VImage dy = ((y - H / 2).abs() - (H / 2 - r));
+        dx = (dx > 0).ifthenelse(dx, 0);
+        dy = (dy > 0).ifthenelse(dy, 0);
+        inside = (dx.pow(2) + dy.pow(2)) <= r * r;
+    }
+    VImage m = inside.cast(VIPS_FORMAT_UCHAR);  // 255 / 0
+    if (ss > 1) m = m.shrink(ss, ss).cast(VIPS_FORMAT_UCHAR);
+    return m.copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_B_W));
+}
+
+// image * mask (alpha), keeping any existing transparency
+VImage applyMask(VImage img, const VImage &mask) {
+    img = withAlpha(toRgb(img));
+    VImage alpha = img[img.bands() - 1];
+    VImage colours = img.extract_band(0, VImage::option()->set("n", img.bands() - 1));
+    VImage a = (alpha * mask / 255.0).cast(VIPS_FORMAT_UCHAR);
+    return colours.bandjoin(a).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+}
+
+// Pango markup is parsed by vips_text: escape the user's text
+std::string escapeMarkup(std::string_view t) {
+    std::string out;
+    for (char c : t) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out += c;
+        }
+    }
+    return out;
+}
+
 }  // namespace
+
+// ---------------------------------------------------------------- colours
+
+std::optional<Color> parseColor(std::string_view t) {
+    if (t.rfind("rgb:", 0) == 0) t.remove_prefix(4);
+    if (!t.empty() && t[0] == '#') t.remove_prefix(1);
+    static const std::pair<const char *, Color> names[] = {
+        {"white", {255, 255, 255, 255}}, {"black", {0, 0, 0, 255}},     {"transparent", {0, 0, 0, 0}},
+        {"red", {255, 0, 0, 255}},       {"green", {0, 128, 0, 255}},   {"blue", {0, 0, 255, 255}},
+        {"yellow", {255, 255, 0, 255}},  {"orange", {255, 165, 0, 255}}, {"purple", {128, 0, 128, 255}},
+        {"pink", {255, 192, 203, 255}},  {"gray", {128, 128, 128, 255}}, {"grey", {128, 128, 128, 255}}};
+    for (const auto &[n, c] : names)
+        if (t == n) return c;
+    auto hex = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        return -1;
+    };
+    for (char ch : t)
+        if (hex(ch) < 0) return std::nullopt;
+    auto byte = [&](std::size_t i) { return static_cast<std::uint8_t>(hex(t[i]) * 16 + hex(t[i + 1])); };
+    auto nib = [&](std::size_t i) { return static_cast<std::uint8_t>(hex(t[i]) * 17); };
+    if (t.size() == 3) return Color{nib(0), nib(1), nib(2), 255};
+    if (t.size() == 4) return Color{nib(0), nib(1), nib(2), nib(3)};
+    if (t.size() == 6) return Color{byte(0), byte(2), byte(4), 255};
+    if (t.size() == 8) return Color{byte(0), byte(2), byte(4), byte(6)};
+    return std::nullopt;
+}
 
 // ---------------------------------------------------------------- formats
 
@@ -175,6 +273,33 @@ bool supports(Format f) {
 
 Info metadata(std::string_view bytes) { return infoOf(loadHeader(copyToBlob(bytes))); }
 
+GrayPixels analysisPixels(std::string_view bytes, int maxSide, const LoadOptions &o) {
+    if (maxSide < 8 || maxSide > 4096) throw Error("vipspp: analysisPixels: maxSide must be 8..4096");
+    auto blob = copyToBlob(bytes);
+    VImage header = loadHeader(blob);
+    Info info = infoOf(header);
+    std::uint64_t pixels = std::uint64_t(header.width()) * std::uint64_t(header.height());
+    if (o.maxPixels && pixels > o.maxPixels) throw Error("vipspp: image is larger than the pixel limit");
+    return guarded("cannot analyse", [&] {
+        VImage small = VImage::thumbnail_buffer(blob.get(), maxSide,
+                                                VImage::option()->set("height", maxSide)->set("no_rotate", !o.autoOrient));
+        if (small.has_alpha()) small = small.flatten(VImage::option()->set("background", std::vector<double>{255, 255, 255}));
+        small = small.colourspace(VIPS_INTERPRETATION_B_W);
+        if (small.bands() > 1) small = small[0];
+        small = small.cast(VIPS_FORMAT_UCHAR);
+        GrayPixels g;
+        g.width = small.width();
+        g.height = small.height();
+        g.sourceWidth = o.autoOrient ? info.width : header.width();
+        g.sourceHeight = o.autoOrient ? info.height : header.height();
+        size_t len = 0;
+        void *mem = small.write_to_memory(&len);
+        g.pixels.assign(static_cast<std::uint8_t *>(mem), static_cast<std::uint8_t *>(mem) + len);
+        g_free(mem);
+        return g;
+    });
+}
+
 // ---------------------------------------------------------------- Image
 
 struct Output {
@@ -193,6 +318,8 @@ struct Image::State {
     bool autoOrient = true;
     bool keepMetadata = false;
     Output out;
+    Color background{255, 255, 255, 255};  // where transparency can't be kept (JPEG)
+    int roundRadius = 0;                   // last round(): border() follows it (0 = square)
 
     // apply the EXIF orientation once, before any operation that isn't a resize
     void settle() {
@@ -220,7 +347,73 @@ Image Image::load(std::string_view bytes, const LoadOptions &o) {
     return Image(s);
 }
 
+namespace {
+std::optional<Focus> focusOf(Position p) {
+    switch (p) {
+        case Position::North: return Focus{0.5, 0};
+        case Position::NorthEast: return Focus{1, 0};
+        case Position::East: return Focus{1, 0.5};
+        case Position::SouthEast: return Focus{1, 1};
+        case Position::South: return Focus{0.5, 1};
+        case Position::SouthWest: return Focus{0, 1};
+        case Position::West: return Focus{0, 0.5};
+        case Position::NorthWest: return Focus{0, 0};
+        default: return std::nullopt;
+    }
+}
+}  // namespace
+
 Image &Image::resize(int width, int height, const ResizeOptions &o) {
+    if (width < 0 || height < 0) throw Error("vipspp: resize: width and height must not be negative");
+    if (width == 0 && height == 0) throw Error("vipspp: resize: give a width, a height or both");
+    if (width > VIPS_MAX_COORD || height > VIPS_MAX_COORD) throw Error("vipspp: resize: size too large");
+    bool both = width > 0 && height > 0;
+
+    if (both && o.fit == Fit::Contain) {
+        resizeBox(width, height, ResizeOptions{.fit = Fit::Inside, .withoutEnlargement = o.withoutEnlargement});
+        s_->img = guarded("cannot pad", [&] {
+            VImage img = toRgb(s_->img);
+            if (o.background.a < 255) img = withAlpha(img);
+            std::vector<double> bg = rgba(o.background);
+            if (img.bands() == 3) bg.pop_back();
+            int x = (width - img.width()) / 2, y = (height - img.height()) / 2;
+            if (img.width() > width || img.height() > height) return img;  // can't happen, but never crash
+            return img.embed(x, y, width, height,
+                             VImage::option()->set("extend", static_cast<int>(VIPS_EXTEND_BACKGROUND))->set("background", bg));
+        });
+        return *this;
+    }
+
+    auto focus = o.focus ? o.focus : focusOf(o.position);
+    if (both && o.fit == Fit::Cover && focus) {
+        // scale so the image covers the box, then cut the box out around the focus point
+        int W, H;
+        if (s_->pristine) {
+            Info i = infoOf(s_->img);
+            W = s_->autoOrient ? i.width : s_->img.width();
+            H = s_->autoOrient ? i.height : s_->img.height();
+        } else {
+            W = s_->img.width();
+            H = s_->img.height();
+        }
+        double scale = std::max(double(width) / W, double(height) / H);
+        if (o.withoutEnlargement) scale = std::min(scale, 1.0);
+        int tw = std::max(1, int(std::ceil(W * scale - 1e-6))), th = std::max(1, int(std::ceil(H * scale - 1e-6)));
+        if (tw != W || th != H) resizeBox(tw, th, ResizeOptions{.fit = Fit::Fill});
+        else s_->settle();
+        tw = s_->img.width();
+        th = s_->img.height();
+        int cw = std::min(width, tw), ch = std::min(height, th);
+        double fx = std::clamp(focus->x, 0.0, 1.0), fy = std::clamp(focus->y, 0.0, 1.0);
+        int left = std::clamp(int(std::lround(fx * tw - cw / 2.0)), 0, tw - cw);
+        int top = std::clamp(int(std::lround(fy * th - ch / 2.0)), 0, th - ch);
+        s_->img = guarded("cannot crop", [&] { return s_->img.extract_area(left, top, cw, ch); });
+        return *this;
+    }
+    return resizeBox(width, height, o);
+}
+
+Image &Image::resizeBox(int width, int height, const ResizeOptions &o) {
     if (width < 0 || height < 0) throw Error("vipspp: resize: width and height must not be negative");
     if (width == 0 && height == 0) throw Error("vipspp: resize: give a width, a height or both");
     if (width > VIPS_MAX_COORD || height > VIPS_MAX_COORD) throw Error("vipspp: resize: size too large");
@@ -270,6 +463,99 @@ Image &Image::flop() {
     s_->settle();
     s_->img = guarded("cannot flop", [&] { return s_->img.flip(VIPS_DIRECTION_HORIZONTAL); });
     return *this;
+}
+
+Image &Image::crop(int left, int top, int width, int height) {
+    s_->settle();
+    int W = s_->img.width(), H = s_->img.height();
+    left = std::clamp(left, 0, W - 1);
+    top = std::clamp(top, 0, H - 1);
+    width = std::clamp(width, 1, W - left);
+    height = std::clamp(height, 1, H - top);
+    s_->img = guarded("cannot crop", [&] { return s_->img.extract_area(left, top, width, height); });
+    return *this;
+}
+
+Image &Image::round(int radius) {
+    if (radius == 0) return *this;
+    if (radius < RoundMax) throw Error("vipspp: round: radius must be >= 0 or RoundMax");
+    s_->settle();
+    s_->img = guarded("cannot round", [&] { return applyMask(s_->img, shapeMask(s_->img.width(), s_->img.height(), radius)); });
+    s_->roundRadius = radius;
+    return *this;
+}
+
+Image &Image::border(int width, Color color) {
+    if (width < 0 || width > 1000) throw Error("vipspp: border: width must be 0..1000");
+    if (width == 0) return *this;
+    s_->settle();
+    int r = s_->roundRadius;
+    s_->img = guarded("cannot add a border", [&] {
+        VImage img = withAlpha(toRgb(s_->img));
+        int W = img.width() + 2 * width, H = img.height() + 2 * width;
+        VImage canvas = solid(W, H, color);
+        if (r != 0) canvas = applyMask(canvas, shapeMask(W, H, r < 0 ? RoundMax : r + width));
+        return canvas.composite2(img, VIPS_BLEND_MODE_OVER, VImage::option()->set("x", width)->set("y", width))
+            .cast(VIPS_FORMAT_UCHAR)
+            .copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+    });
+    if (r > 0) s_->roundRadius = r + width;
+    return *this;
+}
+
+Image &Image::blur(double sigma) {
+    if (!(sigma >= 0.3 && sigma <= 1000)) throw Error("vipspp: blur: sigma must be 0.3..1000");
+    s_->settle();
+    s_->img = guarded("cannot blur", [&] { return s_->img.gaussblur(sigma); });
+    return *this;
+}
+
+Image &Image::grayscale() {
+    s_->settle();
+    s_->img = guarded("cannot make greyscale", [&] { return s_->img.colourspace(VIPS_INTERPRETATION_B_W); });
+    return *this;
+}
+
+Image &Image::background(Color c) {
+    s_->background = c;
+    return *this;
+}
+
+Image Image::create(int width, int height, Color color) {
+    init();
+    if (width < 1 || height < 1 || width > 16383 || height > 16383) throw Error("vipspp: create: size must be 1..16383");
+    auto s = std::make_shared<State>();
+    s->img = guarded("cannot create", [&] {
+        VImage img = solid(width, height, color);
+        return color.a == 255 ? img.extract_band(0, VImage::option()->set("n", 3)) : img;
+    });
+    s->pristine = false;
+    s->out.format = Format::Png;
+    return Image(s);
+}
+
+Image Image::initials(std::string_view letters, int size, Color bg, Color fg) {
+    if (size < 16 || size > 4096) throw Error("vipspp: initials: size must be 16..4096");
+    Image out = create(size, size, bg);
+    if (letters.empty()) return out;
+    if (letters.size() > 64) throw Error("vipspp: initials: text too long");
+    out.s_->img = guarded("cannot draw text", [&] {
+        VImage canvas = withAlpha(out.s_->img);
+        VImage mask = VImage::text(escapeMarkup(letters).c_str(), VImage::option()
+                                                                     ->set("font", "sans bold 400")
+                                                                     ->set("width", std::max(8, size * 56 / 100))
+                                                                     ->set("height", std::max(8, size * 42 / 100)));
+        if (mask.width() > size || mask.height() > size) return canvas;
+        VImage layer = solid(mask.width(), mask.height(), Color{fg.r, fg.g, fg.b, 255}).extract_band(0, VImage::option()->set("n", 3));
+        VImage alpha = (mask * (fg.a / 255.0)).cast(VIPS_FORMAT_UCHAR);
+        layer = layer.bandjoin(alpha).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+        int x = (size - mask.width()) / 2, y = (size - mask.height()) / 2;
+        VImage res = canvas.composite2(layer, VIPS_BLEND_MODE_OVER, VImage::option()->set("x", x)->set("y", y))
+                         .cast(VIPS_FORMAT_UCHAR)
+                         .copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+        return bg.a == 255 ? res.extract_band(0, VImage::option()->set("n", 3)) : res;
+    });
+    return out;
 }
 
 Image &Image::jpeg(const JpegOptions &o) {
@@ -373,7 +659,12 @@ std::string Image::toBuffer() const {
         switch (o.format) {
             case Format::Jpeg:
                 if (img.has_alpha())  // JPEG has no transparency: put it on white
-                    img = img.flatten(VImage::option()->set("background", std::vector<double>{255, 255, 255}));
+                {
+                    const Color &c = s_->background;
+                    std::vector<double> bg{double(c.r), double(c.g), double(c.b)};
+                    if (img.bands() == 2) bg = {0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b};  // grey + alpha
+                    img = img.flatten(VImage::option()->set("background", bg));
+                }
                 opts->set("Q", o.quality ? o.quality : 80)->set("interlace", o.progressive)->set("optimize_coding", true);
                 blob = img.jpegsave_buffer(opts);
                 break;
