@@ -1,0 +1,58 @@
+cmake_minimum_required(VERSION 3.16)
+project(vipspp VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(VIPSPP_TOP ON)
+else()
+  set(VIPSPP_TOP OFF)
+endif()
+option(VIPSPP_BUILD_TESTS "Build the vipspp tests" ${VIPSPP_TOP})
+option(VIPSPP_BUILD_EXAMPLES "Build the vipspp examples" ${VIPSPP_TOP})
+
+# libvips C++ binding (apt: libvips-dev)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(VIPS REQUIRED IMPORTED_TARGET vips-cpp>=8.12)
+
+add_library(vipspp src/vipspp.cc)
+add_library(vipspp::vipspp ALIAS vipspp)
+target_include_directories(vipspp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
+target_link_libraries(vipspp PUBLIC PkgConfig::VIPS)
+target_compile_options(vipspp PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+set_target_properties(vipspp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(VIPSPP_BUILD_TESTS)
+  enable_testing()
+  add_executable(vipspp_tests tests/vipspp.test.cc)
+  target_link_libraries(vipspp_tests PRIVATE vipspp::vipspp)
+  target_compile_definitions(vipspp_tests PRIVATE VIPSPP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+  target_compile_options(vipspp_tests PRIVATE -Wno-missing-field-initializers)
+  add_test(NAME vipspp_tests COMMAND vipspp_tests)
+endif()
+
+if(VIPSPP_BUILD_EXAMPLES)
+  add_executable(vipspp-resize examples/resize.cc)
+  target_link_libraries(vipspp-resize PRIVATE vipspp::vipspp)
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+install(TARGETS vipspp EXPORT vipsppTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/vipspp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT vipsppTargets NAMESPACE vipspp:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/vipspp)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/vipsppConfig.cmake
+"include(CMakeFindDependencyMacro)
+find_dependency(PkgConfig)
+pkg_check_modules(VIPS REQUIRED IMPORTED_TARGET vips-cpp>=8.12)
+include(\${CMAKE_CURRENT_LIST_DIR}/vipsppTargets.cmake)
+")
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/vipsppConfigVersion.cmake
+  VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/vipsppConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/vipsppConfigVersion.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/vipspp)
