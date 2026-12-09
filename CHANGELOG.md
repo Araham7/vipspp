@@ -6,6 +6,16 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
+### Fixed
+- Text comments and XMP no longer leak into outputs: libvips 8.15's PNG writer copied
+  `png-comment-*` fields even with `keep=NONE`. All private fields (comments, EXIF, XMP, IPTC,
+  Photoshop, thumbnails) are now removed before saving unless `keepMetadata()` is used.
+
+### Added
+- Test fixtures `comment.png` / `comment.jpg` and tests for every output format.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added
