@@ -1,6 +1,8 @@
 // vipspp tests. Fixtures in tests/fixtures are made by tests/fixtures/make_fixtures.py (Pillow).
 #include <vipspp/vipspp.hpp>
+#include <vips/vips8>
 
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -44,6 +46,18 @@ static bool isAvif(const std::string &b) { return b.size() > 12 && b.compare(4, 
 static std::pair<int, int> dims(const std::string &bytes) {
     auto i = vipspp::metadata(bytes);
     return {i.width, i.height};
+}
+// pixel (x, y) of an encoded image: {r, g, b[, a]} (or {grey[, a]})
+static std::vector<double> px(const std::string &bytes, int x, int y) {
+    auto img = vips::VImage::new_from_buffer(bytes.data(), bytes.size(), "");
+    return img.getpoint(x, y);
+}
+static bool near(const std::vector<double> &p, std::initializer_list<double> want, double tol = 12) {
+    if (p.size() < want.size()) return false;
+    std::size_t i = 0;
+    for (double w : want)
+        if (std::abs(p[i++] - w) > tol) return false;
+    return true;
 }
 static std::string str(std::pair<int, int> d) { return std::to_string(d.first) + "x" + std::to_string(d.second); }
 
@@ -143,6 +157,92 @@ int main() {
                   std::string(src) + " -> " + toString(f) + ": comments and XMP removed");
         }
     }
+
+    // ---- 0.2.0: colours
+    check(parseColor("fff") == Color{255, 255, 255, 255} && parseColor("#ff000080") == Color{255, 0, 0, 128} &&
+              parseColor("rgb:00ff00") == Color{0, 255, 0, 255} && parseColor("transparent") == Color{0, 0, 0, 0} &&
+              parseColor("Black").has_value() == false && !parseColor("12345") && !parseColor("zzz"),
+          "parseColor");
+
+    // left half red, right half blue, 200x100
+    std::string split;
+    {
+        auto red = vips::VImage::black(100, 100).new_from_image({255, 0, 0});
+        auto blue = vips::VImage::black(100, 100).new_from_image({0, 0, 255});
+        auto both = red.join(blue, VIPS_DIRECTION_HORIZONTAL).cast(VIPS_FORMAT_UCHAR).copy(
+            vips::VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+        void *buf = nullptr;
+        size_t len = 0;
+        both.write_to_buffer(".png", &buf, &len);
+        split.assign(static_cast<char *>(buf), len);
+        g_free(buf);
+    }
+    // ---- gravity / focus crops
+    auto west = Image::load(split).resize(100, 100, {.position = Position::West}).png().toBuffer();
+    check(dims(west) == std::make_pair(100, 100) && near(px(west, 50, 50), {255, 0, 0}), "Position::West keeps the left (red)");
+    auto east = Image::load(split).resize(100, 100, {.position = Position::East}).png().toBuffer();
+    check(near(px(east, 50, 50), {0, 0, 255}), "Position::East keeps the right (blue)");
+    auto focused = Image::load(split).resize(50, 50, {.focus = Focus{0.9, 0.5}}).png().toBuffer();
+    check(dims(focused) == std::make_pair(50, 50) && near(px(focused, 25, 25), {0, 0, 255}), "focus point 0.9 -> blue side");
+    auto big = Image::load(land).resize(100, 100, {.focus = Focus{0.1, 0.1}}).toBuffer();
+    check(dims(big) == std::make_pair(100, 100), "focus crop of a photo is exactly the box");
+    check(dims(Image::load(ex6).resize(80, 80, {.position = Position::North}).toBuffer()) == std::make_pair(80, 80),
+          "gravity crop respects EXIF orientation");
+
+    // ---- contain (pad)
+    auto padded = Image::load(land).resize(200, 200, {.fit = Fit::Contain, .background = {255, 0, 0, 255}}).png().toBuffer();
+    check(dims(padded) == std::make_pair(200, 200) && near(px(padded, 100, 2), {255, 0, 0}), "Contain pads with the background");
+    auto clear = Image::load(land).resize(200, 200, {.fit = Fit::Contain, .background = {0, 0, 0, 0}}).png().toBuffer();
+    check(metadata(clear).hasAlpha && px(clear, 100, 2).at(3) == 0, "Contain with a transparent background");
+
+    // ---- crop
+    check(dims(Image::load(land).crop(10, 20, 100, 50).toBuffer()) == std::make_pair(100, 50), "crop");
+    check(dims(Image::load(land).crop(350, 250, 500, 500).toBuffer()) == std::make_pair(50, 50), "crop is clamped");
+
+    // ---- round + border
+    auto circle = Image::load(land).resize(100, 100).round(RoundMax).png().toBuffer();
+    check(metadata(circle).hasAlpha && px(circle, 0, 0).at(3) == 0 && px(circle, 50, 50).at(3) == 255, "round(RoundMax): circle");
+    auto edge = px(circle, 50, 0).at(3);
+    check(edge > 0 && edge <= 255, "circle edge is antialiased / opaque at the top middle");
+    auto rr = Image::load(land).resize(100, 100).round(20).png().toBuffer();
+    check(px(rr, 0, 0).at(3) == 0 && px(rr, 50, 0).at(3) == 255 && px(rr, 0, 50).at(3) == 255, "round(20): only corners");
+    auto jround = Image::load(land).resize(100, 100).round(RoundMax).background({0, 255, 0, 255}).jpeg().toBuffer();
+    check(isJpeg(jround) && near(px(jround, 1, 1), {0, 255, 0}, 30), "JPEG corners take the background colour");
+    auto framed = Image::load(land).resize(100, 100).border(10, {255, 0, 0, 255}).png().toBuffer();
+    check(dims(framed) == std::make_pair(120, 120) && near(px(framed, 2, 2), {255, 0, 0}), "border");
+    auto ring = Image::load(land).resize(100, 100).round(RoundMax).border(10, {255, 0, 0, 255}).png().toBuffer();
+    check(dims(ring) == std::make_pair(120, 120) && px(ring, 1, 1).at(3) == 0 && near(px(ring, 60, 3), {255, 0, 0}),
+          "border follows a circle");
+    check(throws([&] { Image::load(land).border(-1, {}); }) && throws([&] { Image::load(land).round(-5); }), "bad round / border");
+
+    // ---- effects
+    auto grey = Image::load(land).grayscale().png().toBuffer();
+    auto gp = px(grey, 10, 10);
+    check(gp.size() == 1 || (std::abs(gp[0] - gp[1]) < 2 && std::abs(gp[1] - gp[2]) < 2), "grayscale");
+    auto blurred = Image::load(split).blur(10).png().toBuffer();
+    auto mid = px(blurred, 100, 50);
+    check(mid[0] > 60 && mid[2] > 60, "blur mixes red and blue at the seam");
+    check(throws([&] { Image::load(land).blur(0); }), "blur(0) -> Error");
+
+    // ---- create / initials
+    auto plain = Image::create(30, 20, {10, 20, 30, 255}).toBuffer();
+    check(isPng(plain) && dims(plain) == std::make_pair(30, 20) && near(px(plain, 5, 5), {10, 20, 30}, 1), "create");
+    auto av = Image::initials("AR", 128, {255, 255, 255, 255}, {0, 0, 0, 255}).toBuffer();
+    auto avg = analysisPixels(av, 128);
+    int dark = 0;
+    for (auto v : avg.pixels) dark += v < 100;
+    check(isPng(av) && dims(av) == std::make_pair(128, 128) && dark > 200 && avg.pixels[0] > 240, "initials: dark letters on white");
+    check(dims(Image::initials("अ", 64, {0, 0, 0, 255}, {255, 255, 255, 255}).webp().toBuffer()) == std::make_pair(64, 64),
+          "initials: non-latin letters");
+    check(dims(Image::initials("<&>", 64, {1, 2, 3, 255}, {255, 255, 255, 255}).toBuffer()) == std::make_pair(64, 64),
+          "initials: markup characters are escaped");
+    check(throws([] { Image::initials("A", 8, {}, {}); }), "initials size limit");
+
+    // ---- analysis pixels
+    auto ap = analysisPixels(ex6, 64);
+    check(ap.sourceWidth == 200 && ap.sourceHeight == 300 && ap.height == 64 && ap.width <= 64 &&
+              ap.pixels.size() == std::size_t(ap.width) * ap.height,
+          "analysisPixels: upright, small, greyscale");
 
     // ---- safety
     check(throws([&] { Image::load(fixture("bomb.png")); }), "20000x20000 PNG refused before decoding");

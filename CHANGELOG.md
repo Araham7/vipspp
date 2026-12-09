@@ -6,6 +6,17 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+### Added
+- `Fit::Contain` (pad to the box with `ResizeOptions::background`), edge / corner positions
+  (`North` ... `NorthWest`) and `ResizeOptions::focus` for `Cover` crops around any point.
+- `round()` (radius or `RoundMax`, antialiased), `border()` (follows the rounding), `crop()`,
+  `blur()`, `grayscale()`, `background()` for JPEG flattening.
+- `Image::create()`, `Image::initials()` (text avatars, markup escaped), `analysisPixels()`,
+  `Color` + `parseColor()`.
+- 26 more tests (92).
+
 ## [0.1.1] - 2026-12-09
 
 ### Fixed
