@@ -6,6 +6,14 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-13
+
+### Fixed
+- `overlay()` and `watermark(logo)` read the layer lazily from the layer Image's bytes; when that
+  Image was destroyed before `toBuffer()` (e.g. `img.watermark(Image::load(bytes))`) the result was
+  corrupt or the read failed (heap use-after-free, found while adding URL watermarks to imagepp).
+  The base image now keeps the layer's source alive, copies included. Regression test runs under ASan.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

@@ -715,7 +715,10 @@ struct Output {
 };
 
 struct Image::State {
-    BlobPtr source;                    // declared first: destroyed after the images that read from it
+    // what other images' pixels (overlay / watermark logos) are read from: kept alive as long as this
+    // pipeline. Declared first: destroyed after everything that reads from it.
+    std::vector<std::shared_ptr<const void>> deps;
+    BlobPtr source;                    // destroyed after the images that read from it
     std::optional<vips::VSource> file; // loadFile(): read from disk as needed
     VImage img;                        // the pipeline so far (lazy: nothing decoded until toBuffer)
     bool pristine = true;              // nothing done yet: resize() can use shrink-on-load
@@ -1218,8 +1221,17 @@ Image &Image::background(Color c) {
     return *this;
 }
 
+// `top`'s pixels are read lazily from its source: keep that alive while `s` lives (the caller's
+// logo Image may be gone long before toBuffer())
+static void keepAlive(Image::State &s, const Image::State &top) {
+    if (top.source) s.deps.push_back(top.source);
+    if (top.file) s.deps.push_back(std::make_shared<const vips::VSource>(*top.file));
+    s.deps.insert(s.deps.end(), top.deps.begin(), top.deps.end());
+}
+
 Image &Image::overlay(const Image &top, const OverlayOptions &o) {
     checkOverlay(o);
+    keepAlive(*s_, *top.s_);
     VImage layer = top.s_->settled();
     if (top.s_->pages > 1) layer = layer.extract_area(0, 0, layer.width(), top.s_->frameHeight());
     s_->apply("cannot overlay", [&](const VImage &p) { return compose(p, layer, o); });
@@ -1271,6 +1283,7 @@ VImage placeWatermark(const VImage &frame, VImage mark, const WatermarkOptions &
 
 Image &Image::watermark(const Image &logo, const WatermarkOptions &o) {
     checkWatermark(o);
+    keepAlive(*s_, *logo.s_);
     s_->settle();
     int W = s_->img.width();
     int mw = std::max(1, int(std::lround(W * o.sizePercent / 100.0)));

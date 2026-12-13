@@ -426,6 +426,21 @@ void newTests() {
           "parseColor: bad functional colours");
     // ---- overlay
     {
+        // 0.3.1: the layer's bytes and Image may be gone before toBuffer() (lazy pipelines; the ASan job
+        // turns a use-after-free here into a failure)
+        auto base = Image::load(cardPng);
+        auto marked = Image::load(cardPng);
+        {
+            std::string tmpLogo = logo;
+            base.overlay(Image::load(tmpLogo));
+            marked.watermark(Image::load(tmpLogo), {.gravity = Gravity::Centre, .sizePercent = 40, .opacity = 1});
+        }
+        Image baseCopy = base;
+        check(near(px(base.png().toBuffer(), 32, 24), {0, 255, 0}), "overlay: the layer may be destroyed before toBuffer()");
+        check(near(px(baseCopy.png().toBuffer(), 32, 24), {0, 255, 0}), "overlay: copies keep the layer alive too");
+        check(near(px(marked.png().toBuffer(), 32, 24), {0, 255, 0}), "watermark: the logo may be destroyed before toBuffer()");
+    }
+    {
         auto top = Image::load(logo);
         auto o = px(Image::load(cardPng).overlay(top).png().toBuffer(), 32, 24);
         check(near(o, {0, 255, 0}), "overlay: centred, opaque part shows");
