@@ -402,11 +402,20 @@ VImage textLayer(std::string_view text, const TextOptions &o, int fitWidth, int 
     checkRange(o.shadowOffset, 0, 50, "text shadowOffset");
     checkRange(o.widthPercent, 0, 100, "text widthPercent");
     std::string markup = o.markup ? std::string(text) : escapeMarkup(text);
-    auto opts = VImage::option()->set("font", (o.font + " " + std::to_string(o.size)).c_str())->set("dpi", 72);
-    if (fitWidth > 0) opts->set("width", fitWidth)->set("height", std::max(8, fitHeight));
-    VImage mask = VImage::text(markup.c_str(), opts);
-    if (fitWidth > 0 && mask.width() > fitWidth)
-        mask = mask.resize(double(fitWidth) / mask.width());
+    auto draw = [&](int size) {
+        return VImage::text(markup.c_str(), VImage::option()->set("font", (o.font + " " + std::to_string(size)).c_str())->set("dpi", 72));
+    };
+    VImage mask = draw(o.size);
+    if (fitWidth > 0 && mask.width() > 0) {
+        // one line, as wide as asked (bigger or smaller): draw again at the right size, then fine-tune
+        double scale = double(fitWidth) / mask.width();
+        if (fitHeight > 0) scale = std::min(scale, double(fitHeight) / mask.height());
+        int size = std::clamp(int(std::lround(o.size * scale)), 4, 1000);
+        if (size != o.size) mask = draw(size);
+        double fine = double(fitWidth) / mask.width();
+        if (fitHeight > 0) fine = std::min(fine, double(fitHeight) / mask.height());
+        if (std::abs(fine - 1) > 0.01) mask = mask.resize(fine);
+    }
     int blur = o.shadow ? 2 : 0;
     int pad = o.outline + (o.shadow ? o.shadowOffset + 3 * blur + 1 : 0);
     if (pad > 0) mask = mask.embed(pad, pad, mask.width() + 2 * pad, mask.height() + 2 * pad);

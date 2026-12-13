@@ -482,6 +482,20 @@ void newTests() {
         check(dims(fx) == std::make_pair(300, 100), "text: outline + shadow + gravity");
         auto fit = Image::create(400, 100, {0, 0, 0, 255}).text("Fit me", {.widthPercent = 50});
         check(fit.width() == 400, "text: widthPercent");
+        {
+            // 0.3.1: short, small text grows to the asked width (it used to only shrink)
+            auto grown = Image::create(400, 400, {0, 0, 0, 255}).text("Hi", {.size = 10, .widthPercent = 80}).png().toBuffer();
+            auto img = vips::VImage::new_from_buffer(grown.data(), grown.size(), "")[0];
+            int left = 400, right = -1;
+            for (int x = 0; x < 400; x += 2)
+                for (int y = 0; y < 400; y += 2)
+                    if (img.getpoint(x, y)[0] > 128) {
+                        left = std::min(left, x);
+                        right = std::max(right, x);
+                        break;
+                    }
+            check(right - left > 260 && right - left < 340, "text: widthPercent enlarges short text (" + std::to_string(right - left) + " px)");
+        }
     }
     // ---- watermark
     {

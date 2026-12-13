@@ -13,6 +13,9 @@ All notable changes to vipspp are listed here. The format follows
   Image was destroyed before `toBuffer()` (e.g. `img.watermark(Image::load(bytes))`) the result was
   corrupt or the read failed (heap use-after-free, found while adding URL watermarks to imagepp).
   The base image now keeps the layer's source alive, copies included. Regression test runs under ASan.
+- `TextOptions::widthPercent` (and text watermarks' `sizePercent`) only ever shrank the text: short
+  text stayed small. The text is now drawn at the size that makes it that wide (one line), within
+  the image height.
 
 ## [0.3.0] - 2026-12-13
 
