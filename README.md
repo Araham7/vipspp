@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **The [sharp](https://sharp.pixelplumbing.com/) of C++.** Resize, crop and convert images
-(JPEG, PNG, WebP, AVIF) in one line of C++20, powered by [libvips](https://www.libvips.org/), one of
+(JPEG, PNG, WebP, AVIF, GIF, TIFF), add watermarks, text and effects in one line of C++20, powered by [libvips](https://www.libvips.org/), one of
 the fastest image libraries there is.
 
 ```cpp
@@ -74,6 +74,10 @@ supports(Format::Avif);                             // can this libvips write AV
 | `Inside`           | 100x75, nothing cropped                 | `c_fit`    |
 | `Fill`             | 100x100, stretched                      | `c_scale`  |
 | `Contain`          | 100x100, fitted inside + padded with `background` | `c_pad` |
+| `Contain` + `blurredBackground = true` | 100x100, padded with a blurred copy of the photo | `c_pad,b_blurred` |
+| `Limit`            | 100x75; a 50x40 image stays 50x40 (only shrinks) | `c_limit` |
+| `MinimumFit`       | 400x300 stays; a 50x40 image becomes 100x80 (only enlarges) | `c_mfit` |
+| `LimitFill`        | like `Cover`, but never enlarges | `c_lfill` |
 
 `Position` picks what survives a `Cover` crop: `Centre` (default), `Attention` (faces / skin,
 saturated colour, edges: libvips' smart crop), `Entropy` (the busiest area), or an edge / corner:
@@ -102,6 +106,74 @@ auto av = vipspp::Image::initials("AA", 160, {63, 81, 181}, {255, 255, 255}).web
 | `analysisPixels(bytes, maxSide)` | small upright greyscale pixels for your own analysis (face detection ...) |
 | `parseColor("ff0000")` | `fff`, `ff0000`, `#ff000080`, `rgb:...`, `white`, `transparent`, ... |
 
+## Watermarks (0.3.0)
+
+A watermark is **only added when you call `watermark()`**: nothing is ever put on an image by default,
+and every part of it (logo or text, corner, size, opacity, tiling, angle, colour) is your choice.
+Sizes are percentages of the image width, so the watermark looks the same on a thumbnail and on the
+full-size photo.
+
+```cpp
+using namespace vipspp;
+auto logo = Image::load(logoPngBytes);                     // a transparent PNG works best
+
+// logo in the bottom-right corner, 20 % of the width, half transparent (the defaults)
+Image::load(photo).watermark(logo).jpeg().toBuffer();
+
+// a line of text instead, top-left, white with a soft shadow
+Image::load(photo).watermark("© Araham", {.gravity = Gravity::NorthWest, .sizePercent = 30}).toBuffer();
+
+// repeated diagonally over the whole photo (hard to crop away), very light
+Image::load(photo).watermark(logo, {.sizePercent = 15, .opacity = 0.2, .tile = true, .angle = -30}).toBuffer();
+
+// big red "SAMPLE" in the middle
+Image::load(photo).watermark("SAMPLE", {.gravity = Gravity::Centre, .sizePercent = 80, .opacity = 0.35,
+                                        .color = {255, 0, 0, 255}}).toBuffer();
+
+// no watermark: just don't call it
+Image::load(photo).resize(800, 0).toBuffer();
+```
+
+| `WatermarkOptions` | Default | Meaning |
+|--------------------|---------|---------|
+| `gravity` | `SouthEast` | `Centre`, `North`, `NorthEast`, `East`, `SouthEast`, `South`, `SouthWest`, `West`, `NorthWest` |
+| `sizePercent` | 20 | watermark width, % of the image width (1–100) |
+| `marginPercent` | 3 | gap to the edges, % of the image width |
+| `opacity` | 0.5 | 0 (invisible) – 1 (solid) |
+| `tile` / `spacingPercent` | false / 50 | repeat over the whole image, gap in % of the watermark width |
+| `angle` | 0 | degrees clockwise (e.g. -30 for diagonal tiles) |
+| `blend` | `Over` | `Over`, `Multiply`, `Screen` |
+| `font`, `color`, `shadow`, `shadowColor` | `"sans bold"`, white, on | text watermarks only |
+
+For full control use the building blocks: `overlay(image, OverlayOptions)` (gravity, x/y offset in
+pixels, opacity, blend mode, tiling, `widthPercent`) and `text(string, TextOptions)` (font, size,
+colour, opacity, gravity, offset, `widthPercent` auto-size, outline, shadow; the text is escaped, so
+`<` and `&` are shown as is unless you set `markup = true`). Animated images get it on every frame.
+
+## Everything else new in 0.3.0
+
+| Method | What it does | Cloudinary |
+|--------|--------------|------------|
+| `blurMasked(sigma, mask, feather)` | blur the background, keep the masked subject sharp | `e_bgblur` (your mask) |
+| `Mask::ellipse(cx, cy, rx, ry)` · `Mask::rect(...)` · `Mask::fromGray(pixels)` · `invert()` | masks in fractions of the image, or from your own detector | |
+| `sharpen(sigma, amount)` | unsharp mask | `e_sharpen` |
+| `brightness(-100..100)` · `contrast(-100..100)` · `saturation(-100..100)` | tone and colour | `e_brightness` ... |
+| `hue(0..360)` · `gamma(0.1..10)` · `negate()` · `sepia()` · `tint(color, 0..100)` | colour effects | `e_hue`, `e_sepia`, `e_tint` |
+| `autoContrast()` · `vignette(0..100)` · `median(3..15)` | correction, darker corners, noise removal | `e_auto_contrast`, `e_vignette` |
+| `pixelate(block)` · `pixelate(block, mask)` | blocks everywhere, or only where the mask is (faces) | `e_pixelate`, `e_pixelate_faces` |
+| `rotate(degrees, background)` | any angle; `rotate(90)` still turns exactly | `a_` |
+| `trim(threshold, background?)` | cut away a plain or transparent border | `e_trim` |
+| `extend(top, right, bottom, left, color)` | add padding | |
+| `gif(GifOptions)` · `tiff(TiffOptions)` | more outputs | `f_gif` |
+| `Image::loadFile(path)` · `toFile(path)` | read from / write to disk (format from the extension) | |
+| `LoadOptions::allPages` | animated GIF / WebP: process every frame, output stays animated | |
+| `LoadOptions::timeoutMs` · `toBuffer(Deadline::in(500ms))` | give up on slow work: `Error("vipspp: timed out")` | |
+| `keepMetadata(MetadataKeep{.icc, .exif, .xmp, .copyright})` | keep only what you choose | |
+| `parseColor("rgb(255 0 0 / 50%)")` | also `rgba()`, `hsl()`, `hsla()` and all CSS colour names | |
+
+Images are values: `Image b = a;` gives an independent copy, and `width()`, `height()` and
+`toBuffer()` don't change the image, so a shared `const Image` can be encoded from several threads.
+
 ### Formats
 
 | Method     | Options                                            |
@@ -110,16 +182,21 @@ auto av = vipspp::Image::initials("AA", 160, {63, 81, 181}, {255, 255, 255}).web
 | `png()`    | `compression` 0–9 (6), always lossless             |
 | `webp()`   | `quality` (80), `lossless`, `effort` 0–6 (4)       |
 | `avif()`   | `quality` (50), `lossless`, `effort` 0–9 (4)       |
+| `gif()`    | `colours` 2–256, `dither` 0–1, `effort` 1–10, `interlace`; animated with `allPages` |
+| `tiff()`   | `compression` `None` / `Lzw` / `Deflate` / `Jpeg`, `quality` |
 
-Without a format call the output matches the input (GIF → PNG, HEIC → AVIF).
+Without a format call the output matches the input (GIF → PNG, or GIF with `allPages`; HEIC → AVIF).
+`toFile("out.webp")` picks the format from the extension unless you chose one.
 
 ## Safe defaults for web servers
 
 - **EXIF orientation applied**: phone photos come out the right way up (`LoadOptions::autoOrient`).
 - **Metadata removed**: EXIF (camera, **GPS location**), XMP and IPTC are not copied to the output.
   Colours are converted to sRGB first so they still look right. `keepMetadata()` turns this off.
-- **Decompression bombs refused**: images over `LoadOptions::maxPixels` (16383 x 16383 by default)
-  are rejected from their header, before anything is decoded.
+- **Decompression bombs refused**: images over `LoadOptions::maxPixels` (16383 x 16383 by default,
+  all frames counted for animations) are rejected from their header, before anything is decoded.
+  `maxPixels = 0` is an error; `unlimited = true` switches the check off for trusted files.
+- **Time limits**: `LoadOptions::timeoutMs` or `toBuffer(Deadline)` stop a slow job.
 - **Untrusted loaders blocked**: libvips' loaders that are not meant for internet input (ImageMagick,
   MATLAB, ...) are switched off.
 - **No operation cache**: memory use stays predictable under load (`vipspp::configure` to change).
@@ -139,7 +216,10 @@ auto out = co_await express::offload([bytes] {
 });
 ```
 
-Use one `Image` per thread; different threads can process different images at the same time.
+Use one `Image` per thread; different threads can process different images at the same time, and
+`const` calls (`toBuffer()`, `width()`) on one image are safe from several threads. CI runs the tests
+under AddressSanitizer + UBSan, an 8-thread test under ThreadSanitizer, and a libFuzzer target
+(`-DVIPSPP_BUILD_FUZZERS=ON`, clang) for 60 seconds on every push.
 
 ## Command-line example
 

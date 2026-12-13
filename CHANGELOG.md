@@ -6,6 +6,47 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+### Added
+- **Watermarks**, only when asked: `watermark(logo, WatermarkOptions)` and `watermark(text, ...)`
+  (corner, size and margin in % of the width, opacity, tiling, angle, blend, font, colour, shadow).
+- `overlay(image, OverlayOptions)` (9 gravities, x/y offset, opacity, Over / Multiply / Screen,
+  tiling, `widthPercent`) and `text(string, TextOptions)` (font, size or `widthPercent`, colour,
+  opacity, gravity, offset, outline, shadow; escaped unless `markup = true`).
+- `blurMasked()` with `Mask` (`ellipse`, `rect`, `fromGray`, `invert`).
+- Effects: `sharpen`, `brightness`, `contrast`, `saturation`, `hue`, `gamma`, `negate`, `sepia`,
+  `tint`, `autoContrast`, `vignette`, `pixelate` (whole image or masked), `median`.
+- Geometry: `rotate(degrees, background)` for any angle, `trim()`, `extend()`, `Fit::Limit`,
+  `Fit::MinimumFit`, `Fit::LimitFill`, `ResizeOptions::blurredBackground` for `Contain`.
+- Output: `gif()`, `tiff()`, `toFile()`; input: `Image::loadFile()` (streams from disk).
+- `LoadOptions::allPages`: every frame of an animated GIF / WebP is processed and WebP / GIF output
+  stays animated (delays and loop kept). `Image::pages()`.
+- `LoadOptions::timeoutMs`, `Deadline`, `toBuffer(Deadline)`: slow work stops with
+  `Error("vipspp: timed out")`.
+- `MetadataKeep` and `keepMetadata(MetadataKeep)`: keep the ICC profile, EXIF, XMP or only the
+  copyright; kept EXIF reports the image upright after auto-orientation.
+- `parseColor`: `rgb()`, `rgba()`, `hsl()`, `hsla()`, all CSS named colours, any case.
+- Tests: 209 checks (alpha, greyscale, 16-bit and rotated-EXIF inputs), an 8-thread x 200 test
+  under ThreadSanitizer, ASan + UBSan, and a libFuzzer target in CI.
+
+### Changed (behaviour)
+- `Image b = a;` now makes an **independent copy** (before, both shared one pipeline).
+- `width()`, `height()` and `toBuffer()` no longer change the image; they are safe to call on one
+  image from several threads.
+- `LoadOptions::maxPixels = 0` is now an **error** (it silently switched the limit off); use
+  `LoadOptions::unlimited = true`.
+- `Format` gained `Gif` and `Tiff`; `formatFromString("gif" / "tif" / "tiff")` now returns them.
+- With `allPages`, an animated GIF is written as GIF by default (before: PNG of the first frame).
+- `parseColor` ignores case and spaces ("Black" was refused).
+- `Image::initials` takes 1–4 characters (Unicode code points); longer text is refused (the docs
+  said 2 letters while the code took 64 bytes).
+- `metadata()` reads the header straight from your bytes (no copy).
+
+### Not done
+- Subject segmentation (finding the person for a background blur): the caller supplies the mask,
+  e.g. from imagepp's own detector; vipspp stays free of ML / OpenCV.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

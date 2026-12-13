@@ -6,6 +6,9 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  APT_PACKAGES: build-essential cmake pkg-config libvips-dev libheif-plugin-aomenc
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -15,8 +18,7 @@ jobs:
       - name: Install libvips
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
-            libvips-dev libheif-plugin-aomenc
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
 
       - name: Build
         run: |
@@ -31,3 +33,71 @@ jobs:
           ./build/vipspp-resize tests/fixtures/landscape.jpg /tmp/out.webp 120 120
           sudo cmake --install build
           test -f /usr/local/lib/cmake/vipspp/vipsppConfig.cmake
+
+  asan-ubsan:
+    name: AddressSanitizer + UndefinedBehaviorSanitizer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libvips
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DVIPSPP_BUILD_EXAMPLES=OFF \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+          cmake --build build -j"$(nproc)"
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=0  # GLib keeps type data for the whole process
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure
+
+  tsan:
+    name: ThreadSanitizer (thread test)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libvips + clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES clang-18 libclang-rt-18-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DVIPSPP_BUILD_EXAMPLES=OFF -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
+          cmake --build build -j"$(nproc)" --target vipspp_thread_test
+      - name: Thread test
+        run: |
+          # TSan needs a fixed memory layout (newer runner kernels randomise too much)
+          sudo sysctl vm.mmap_rnd_bits=28
+          TSAN_OPTIONS="halt_on_error=1 suppressions=$PWD/tests/tsan.supp" ./build/vipspp_thread_test
+
+  fuzz:
+    name: libFuzzer (60 s)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libvips + clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES clang-18 libclang-rt-18-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DVIPSPP_BUILD_FUZZERS=ON -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,fuzzer-no-link -fno-omit-frame-pointer"
+          cmake --build build -j"$(nproc)"
+      - name: Fuzz
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          mkdir -p corpus
+          ./build/vipspp_fuzz_load -max_total_time=60 -rss_limit_mb=4096 corpus tests/fixtures
+      - name: Keep a crash
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash
+          path: crash-*

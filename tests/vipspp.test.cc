@@ -8,6 +8,9 @@
 #include <functional>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <cstdlib>
+#include <unistd.h>
 
 static int gFailed = 0, gPassed = 0;
 
@@ -60,6 +63,8 @@ static bool near(const std::vector<double> &p, std::initializer_list<double> wan
     return true;
 }
 static std::string str(std::pair<int, int> d) { return std::to_string(d.first) + "x" + std::to_string(d.second); }
+
+void newTests();
 
 int main() {
     using namespace vipspp;
@@ -161,7 +166,7 @@ int main() {
     // ---- 0.2.0: colours
     check(parseColor("fff") == Color{255, 255, 255, 255} && parseColor("#ff000080") == Color{255, 0, 0, 128} &&
               parseColor("rgb:00ff00") == Color{0, 255, 0, 255} && parseColor("transparent") == Color{0, 0, 0, 0} &&
-              parseColor("Black").has_value() == false && !parseColor("12345") && !parseColor("zzz"),
+              parseColor("Black") == Color{0, 0, 0, 255} && !parseColor("12345") && !parseColor("zzz"),
           "parseColor");
 
     // left half red, right half blue, 200x100
@@ -246,7 +251,8 @@ int main() {
 
     // ---- safety
     check(throws([&] { Image::load(fixture("bomb.png")); }), "20000x20000 PNG refused before decoding");
-    check(!throws([&] { Image::load(fixture("bomb.png"), {.maxPixels = 0}).width(); }), "maxPixels=0 disables the check (header only)");
+    check(throws([&] { Image::load(fixture("bomb.png"), {.maxPixels = 0}); }), "maxPixels=0 is an error now");
+    check(!throws([&] { Image::load(fixture("bomb.png"), {.unlimited = true}).width(); }), "unlimited switches the limit off (header only)");
     check(throws([&] { Image::load(fixture("garbage.bin")); }), "load garbage -> Error");
     check(throws([&] { Image::load(land.substr(0, 200)).toBuffer(); }), "truncated JPEG -> Error on encode");
 
@@ -256,6 +262,356 @@ int main() {
     check(im2.width() == 50 && im2.height() == 50, "width()/height() of the pipeline");
     check(dims(im2.toBuffer()) == dims(im2.toBuffer()), "toBuffer can be called twice");
 
+    newTests();
     std::printf("%d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
+}
+
+// ======================================================================== 0.3.0
+namespace {
+using namespace vipspp;
+using vips::VImage;
+
+std::string encodePng(const VImage &img) {
+    VipsBlob *b = img.pngsave_buffer();
+    size_t n;
+    const void *d = vips_blob_get(b, &n);
+    std::string s(static_cast<const char *>(d), n);
+    vips_area_unref(VIPS_AREA(b));
+    return s;
+}
+// 64x48 test card: left half red, right half blue
+std::string card() {
+    VImage red = VImage::black(32, 48).new_from_image({255, 0, 0});
+    VImage blue = VImage::black(32, 48).new_from_image({0, 0, 255});
+    return encodePng(red.join(blue, VIPS_DIRECTION_HORIZONTAL).cast(VIPS_FORMAT_UCHAR).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB)));
+}
+std::string greyPng() { return encodePng((VImage::xyz(64, 48)[0] * 4).cast(VIPS_FORMAT_UCHAR).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_B_W))); }
+// transparent 32x32 logo: opaque green square in the middle
+std::string logoPng() {
+    VImage a = VImage::black(32, 32).copy_memory();
+    a.draw_rect({255}, 8, 8, 16, 16, VImage::option()->set("fill", true));
+    VImage rgb = VImage::black(32, 32).new_from_image({0, 255, 0}).cast(VIPS_FORMAT_UCHAR);
+    return encodePng(rgb.bandjoin(a.cast(VIPS_FORMAT_UCHAR)).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB)));
+}
+// animated 3-frame strip, 20x10 per frame, each frame a different colour
+std::string animGif() {
+    std::vector<VImage> fr;
+    double c[3][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}};
+    for (auto &k : c) fr.push_back(VImage::black(20, 10).new_from_image({k[0], k[1], k[2]}).cast(VIPS_FORMAT_UCHAR));
+    VImage strip = VImage::arrayjoin(fr, VImage::option()->set("across", 1)).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+    strip.set("page-height", 10);
+    strip.set("delay", std::vector<int>{100, 200, 300});
+    strip.set("loop", 0);
+    VipsBlob *b = strip.gifsave_buffer();
+    size_t n;
+    const void *d = vips_blob_get(b, &n);
+    std::string s(static_cast<const char *>(d), n);
+    vips_area_unref(VIPS_AREA(b));
+    return s;
+}
+int pagesOf(const std::string &bytes) {
+    auto img = VImage::new_from_buffer(bytes.data(), bytes.size(), "", VImage::option()->set("n", -1));
+    return img.get_typeof("n-pages") ? img.get_int("n-pages") : 1;
+}
+bool hasField(const std::string &bytes, const char *name) {
+    auto img = VImage::new_from_buffer(bytes.data(), bytes.size(), "");
+    return img.get_typeof(name) != 0;
+}
+}  // namespace
+
+void newTests() {
+    const std::string land = fixture("landscape.jpg");  // 400x300
+    const std::string cardPng = card(), logo = logoPng(), anim = animGif(), alpha = fixture("alpha.png");
+    const std::string ex6 = fixture("exif6.jpg"), grey = greyPng(), grey16 = fixture("grey16.png");
+
+    // ---- copies are independent
+    {
+        auto a = Image::load(land);
+        Image b = a;
+        b.resize(100, 100);
+        check(a.width() == 400 && a.height() == 300 && b.width() == 100, "copy: changing b leaves a alone");
+        check(dims(a.toBuffer()) == std::make_pair(400, 300), "copy: a still encodes at full size");
+        Image c = Image::load(cardPng);
+        c = a;
+        c.grayscale();
+        check(px(a.png().toBuffer(), 10, 10).size() == 3, "assignment copies too");
+        Image d = std::move(b);
+        check(d.width() == 100 && b.width() == 100 && !b.toBuffer().empty(), "moved-from image is still usable");
+    }
+    // ---- const functions don't change the image; toBuffer on copies from threads
+    {
+        auto e = Image::load(ex6);  // EXIF 6: displayed 200x300
+        check(e.width() == 200 && e.height() == 300, "width()/height() apply the orientation without settling");
+        e.resize(100, 0);
+        check(e.width() == 100 && e.height() == 150, "resize after const calls still uses orientation");
+        auto base = Image::load(land);
+        base.resize(80, 60);
+        std::vector<std::string> outs(6);
+        std::vector<std::thread> th;
+        for (int t = 0; t < 6; t++)
+            th.emplace_back([&, t] {
+                Image mine = base;
+                if (t % 2) mine.webp();
+                outs[t] = base.toBuffer();
+            });
+        for (auto &x : th) x.join();
+        bool same = true;
+        for (auto &o : outs) same = same && o == outs[0];
+        check(same && dims(outs[0]) == std::make_pair(80, 60), "const toBuffer() from several threads");
+    }
+    // ---- animations
+    {
+        check(metadata(anim).pages == 3, "animated test GIF has 3 frames");
+        auto one = Image::load(anim);
+        check(pagesOf(one.webp().toBuffer()) == 1, "default: only the first frame (as before)");
+        auto all = Image::load(anim, {.allPages = true});
+        check(all.outputFormat() == Format::Gif && all.pages() == 3, "allPages: GIF stays GIF with 3 frames");
+        all.resize(10, 10).blur(0.5).watermark("x", {.sizePercent = 50});
+        std::string w = Image(all).webp().toBuffer();
+        check(pagesOf(w) == 3 && dims(w) == std::make_pair(10, 10), "allPages: resize + effects on every frame, WebP animated");
+        auto wi = VImage::new_from_buffer(w.data(), w.size(), "", VImage::option()->set("n", -1));
+        check(wi.get_typeof("delay") && wi.get_array_int("delay").size() == 3 && wi.get_array_int("delay")[1] == 200,
+              "allPages: frame delays kept");
+        std::string g = Image(all).gif().toBuffer();
+        check(startsWith(g, "GIF8") && pagesOf(g) == 3, "allPages: GIF output animated");
+        auto f1 = Image::load(anim, {.allPages = true}).crop(0, 0, 10, 5).toBuffer();
+        check(pagesOf(f1) == 3 && dims(f1) == std::make_pair(10, 5), "allPages: crop per frame");
+        auto frame3 = px(Image::load(anim, {.allPages = true}).png().toBuffer(), 5, 5);
+        check(near(frame3, {255, 0, 0}), "allPages + PNG: first frame only");
+        check(throws([&] { Image::load(anim, {.maxPixels = 400, .allPages = true}); }), "allPages: pixel limit counts every frame");
+    }
+    // ---- pixel limit
+    check(throws([&] { Image::load(land, {.maxPixels = 0}); }), "maxPixels 0 rejected");
+    check(throws([&] { analysisPixels(land, 64, {.maxPixels = 0}); }), "analysisPixels: maxPixels 0 rejected");
+    // ---- metadata keep
+    {
+        VImage src = VImage::new_from_buffer(land.data(), land.size(), "").copy();
+        // a JPEG with EXIF (GPS + copyright) made in-test
+        VipsBlob *b0 = src.jpegsave_buffer();
+        size_t n0;
+        const void *d0 = vips_blob_get(b0, &n0);
+        std::string plain(static_cast<const char *>(d0), n0);
+        vips_area_unref(VIPS_AREA(b0));
+        VImage withExif = VImage::new_from_buffer(ex6.data(), ex6.size(), "").copy();
+        std::string ex = ex6;
+        check(!hasField(Image::load(ex).jpeg().toBuffer(), "exif-data"), "default: EXIF removed");
+        auto keptAll = Image::load(ex).keepMetadata(true).jpeg().toBuffer();
+        check(hasField(keptAll, "exif-data"), "keepMetadata(true): EXIF kept");
+        auto keptExif = Image::load(ex).keepMetadata(MetadataKeep{.exif = true}).jpeg().toBuffer();
+        check(hasField(keptExif, "exif-data") && !hasField(keptExif, "xmp-data"), "MetadataKeep{exif}: EXIF only");
+        auto ke = metadata(keptExif);
+        check(ke.orientation == 1 && ke.width == 200 && ke.height == 300, "kept EXIF says upright after auto-orient");
+        auto icc = Image::load(fixture("cmyk.jpg")).keepMetadata(MetadataKeep{.icc = true}).jpeg().toBuffer();
+        check(!icc.empty(), "MetadataKeep{icc} encodes");
+        auto cr = Image::load(ex).keepMetadata(MetadataKeep{.copyright = true}).jpeg().toBuffer();
+        auto cri = VImage::new_from_buffer(cr.data(), cr.size(), "");
+        check(!cri.get_typeof("exif-ifd0-Make") && !cri.get_typeof("exif-ifd3-GPSLatitude"), "copyright only: camera / GPS tags gone");
+        (void)plain;
+        (void)withExif;
+    }
+    // ---- initials
+    check(!throws([] { Image::initials("ABCD", 64, {}, {255, 255, 255, 255}); }), "initials: 4 characters ok");
+    check(throws([] { Image::initials("ABCDE", 64, {}, {}); }), "initials: 5 characters refused");
+    check(!throws([] { Image::initials("अर", 64, {}, {255, 255, 255, 255}); }), "initials: Devanagari ok");
+    check(throws([] { Image::initials("\xff\xfe", 64, {}, {}); }), "initials: bad UTF-8 refused");
+    // ---- colours
+    check(parseColor("rgb(255, 0, 0)") == Color{255, 0, 0, 255} && parseColor("rgba(0,0,255,0.5)") == Color{0, 0, 255, 128} &&
+              parseColor("rgb(100% 0% 0% / 50%)") == Color{255, 0, 0, 128} && parseColor("hsl(120, 100%, 50%)") == Color{0, 255, 0, 255} &&
+              parseColor("hsla(240deg 100% 50% / 1)") == Color{0, 0, 255, 255} && parseColor(" RebeccaPurple ") == Color{102, 51, 153, 255} &&
+              parseColor("aliceblue") == Color{240, 248, 255, 255} && parseColor("hsl(0, 0%, 100%)") == Color{255, 255, 255, 255},
+          "parseColor: rgb(), rgba(), hsl(), named");
+    check(!parseColor("rgb(1,2)") && !parseColor("hsl(1,2,3)") && !parseColor("rgb(a,b,c)") && !parseColor("notacolour") &&
+              !parseColor("rgb(1,2,3"),
+          "parseColor: bad functional colours");
+    // ---- overlay
+    {
+        auto top = Image::load(logo);
+        auto o = px(Image::load(cardPng).overlay(top).png().toBuffer(), 32, 24);
+        check(near(o, {0, 255, 0}), "overlay: centred, opaque part shows");
+        auto edge = px(Image::load(cardPng).overlay(top).png().toBuffer(), 18, 10);
+        check(near(edge, {255, 0, 0}), "overlay: transparent part of a PNG shows the image");
+        auto se = Image::load(cardPng).overlay(top, {.gravity = Gravity::SouthEast}).png().toBuffer();
+        check(near(px(se, 47, 31), {0, 255, 0}) && near(px(se, 20, 20), {255, 0, 0}), "overlay: gravity south-east");
+        auto half = px(Image::load(cardPng).overlay(top, {.opacity = 0.5}).png().toBuffer(), 32, 24);
+        check(half[1] > 100 && half[1] < 160, "overlay: opacity 0.5");
+        auto mult = px(Image::load(cardPng).overlay(top, {.gravity = Gravity::West, .blend = BlendMode::Multiply}).png().toBuffer(), 16, 24);
+        check(near(mult, {0, 0, 0}), "overlay: multiply (red x green = black)");
+        auto tiled = Image::load(cardPng).overlay(top, {.tile = true}).png().toBuffer();
+        check(near(px(tiled, 12, 12), {0, 255, 0}) && near(px(tiled, 44, 12), {0, 255, 0}), "overlay: tile repeats");
+        auto big = Image::load(cardPng).overlay(top, {.widthPercent = 100}).png().toBuffer();
+        check(near(px(big, 32, 24), {0, 255, 0}) && near(px(big, 20, 24), {0, 255, 0}), "overlay: widthPercent scales");
+        auto off = Image::load(cardPng).overlay(top, {.gravity = Gravity::NorthWest, .x = -100}).png().toBuffer();
+        check(dims(off) == std::make_pair(64, 48), "overlay: completely outside is fine");
+        check(throws([&] { Image::load(cardPng).overlay(top, {.opacity = 2}); }), "overlay: bad opacity");
+        auto onAlpha = Image::load(alpha).overlay(top).png().toBuffer();
+        check(metadata(onAlpha).hasAlpha, "overlay keeps the base's transparency");
+        check(!throws([&] { Image::load(grey).overlay(top).jpeg().toBuffer(); }) && !throws([&] { Image::load(grey16).overlay(top).png().toBuffer(); }),
+              "overlay on greyscale and 16-bit");
+        auto rot = Image::load(ex6).overlay(top, {.gravity = Gravity::NorthWest});
+        check(rot.width() == 200 && near(px(rot.png().toBuffer(), 16, 16), {0, 255, 0}), "overlay on a rotated-EXIF photo lands upright");
+    }
+    // ---- text
+    {
+        auto t = Image::create(200, 60, {0, 0, 0, 255}).text("Hello", {.size = 40, .color = {255, 255, 255, 255}}).png().toBuffer();
+        auto g = vips::VImage::new_from_buffer(t.data(), t.size(), "");
+        check(g.max() > 200, "text: white letters drawn");
+        auto empty = Image::create(200, 60, {0, 0, 0, 255}).png().toBuffer();
+        check(vips::VImage::new_from_buffer(empty.data(), empty.size(), "").max() == 0, "nothing drawn unless asked");
+        check(!throws([] { Image::create(100, 50, {}).text("<b>&</b>", {}).toBuffer(); }), "text: markup characters escaped");
+        check(!throws([] { Image::create(100, 50, {}).text("<b>bold</b>", {.markup = true}).toBuffer(); }), "text: markup when asked");
+        check(throws([] { Image::create(100, 50, {}).text("", {}); }), "text: empty refused");
+        check(throws([] { Image::create(100, 50, {}).text("x", {.font = "sans\">"}); }), "text: odd font names refused");
+        check(throws([] { Image::create(100, 50, {}).text("x", {.size = 1}); }), "text: size range");
+        auto fx = Image::create(300, 100, {0, 0, 0, 255}).text("Shadow", {.size = 30, .gravity = Gravity::SouthEast, .x = 5, .y = 5, .outline = 2, .shadow = true}).toBuffer();
+        check(dims(fx) == std::make_pair(300, 100), "text: outline + shadow + gravity");
+        auto fit = Image::create(400, 100, {0, 0, 0, 255}).text("Fit me", {.widthPercent = 50});
+        check(fit.width() == 400, "text: widthPercent");
+    }
+    // ---- watermark
+    {
+        auto plain = Image::load(land).png().toBuffer();
+        auto none = Image::load(land).resize(200, 150).png().toBuffer();
+        check(dims(none) == std::make_pair(200, 150), "no watermark unless watermark() is called");
+        auto logoImg = Image::load(logo);
+        auto wl = Image::load(cardPng).watermark(logoImg, {.sizePercent = 50, .marginPercent = 0, .opacity = 1}).png().toBuffer();
+        check(near(px(wl, 48, 32), {0, 255, 0}) && near(px(wl, 10, 10), {255, 0, 0}), "watermark: logo in the south-east corner");
+        auto wt = Image::load(land).watermark("© Araham").jpeg().toBuffer();
+        check(dims(wt) == std::make_pair(400, 300) && wt != Image::load(land).jpeg().toBuffer(), "watermark: text");
+        auto tile = Image::load(cardPng).watermark(logoImg, {.sizePercent = 25, .opacity = 1, .tile = true, .angle = -30}).png().toBuffer();
+        check(dims(tile) == std::make_pair(64, 48), "watermark: tiled diagonal");
+        auto custom = Image::load(land).watermark("SAMPLE", {.gravity = Gravity::Centre, .sizePercent = 80, .opacity = 0.3, .color = {255, 0, 0, 255}});
+        check(custom.width() == 400, "watermark: custom style");
+        check(throws([&] { Image::load(land).watermark("x", {.sizePercent = 0}); }) && throws([&] { Image::load(land).watermark("x", {.opacity = -1}); }),
+              "watermark: bad options");
+        check(!throws([&] { Image::load(alpha).watermark(logoImg).png().toBuffer(); }) && !throws([&] { Image::load(grey16).watermark("g").png().toBuffer(); }),
+              "watermark on alpha and 16-bit");
+        (void)plain;
+    }
+    // ---- effects
+    {
+        auto c = [&] { return Image::load(cardPng); };
+        check(near(px(c().negate().png().toBuffer(), 5, 5), {0, 255, 255}), "negate");
+        check(px(c().brightness(-100).png().toBuffer(), 5, 5)[0] < 5, "brightness -100 = black");
+        check(px(c().brightness(-50).png().toBuffer(), 5, 5)[0] < 140, "brightness -50");
+        auto flat = px(c().contrast(-100).png().toBuffer(), 5, 5);
+        check(near(flat, {128, 128, 128}), "contrast -100 = grey");
+        auto desat = px(c().saturation(-100).png().toBuffer(), 5, 5);
+        check(std::abs(desat[0] - desat[1]) < 8 && std::abs(desat[1] - desat[2]) < 8, "saturation -100 = grey");
+        auto shifted = px(c().hue(120).png().toBuffer(), 5, 5);
+        check(shifted[0] < 150 && (shifted[1] > 100 || shifted[2] > 100), "hue turns red to another colour");
+        check(px(c().gamma(2).png().toBuffer(), 5, 5)[0] > 250, "gamma keeps full red");
+        auto sep = px(Image::create(10, 10, {128, 128, 128, 255}).sepia().png().toBuffer(), 5, 5);
+        check(sep[0] > sep[2], "sepia is warm");
+        auto ti = px(Image::create(10, 10, {255, 255, 255, 255}).tint({255, 0, 0, 255}, 100).png().toBuffer(), 5, 5);
+        check(near(ti, {255, 0, 0}), "tint 100% red");
+        auto ac = vips::VImage::new_from_buffer(grey.data(), grey.size(), "");
+        auto acOut = Image::load(encodePng((ac * 0.25 + 64).cast(VIPS_FORMAT_UCHAR))).autoContrast().png().toBuffer();
+        auto aci = vips::VImage::new_from_buffer(acOut.data(), acOut.size(), "");
+        check(aci.max() > 240 && aci.min() < 15, "autoContrast stretches");
+        auto vg = Image::create(100, 100, {255, 255, 255, 255}).vignette(80).png().toBuffer();
+        check(px(vg, 0, 0)[0] < px(vg, 50, 50)[0] - 50, "vignette darkens corners");
+        auto pix = Image::load(land).pixelate(10).png().toBuffer();
+        check(px(pix, 1, 1) == px(pix, 8, 8), "pixelate: blocks");
+        auto pm = Image::load(land).pixelate(10, Mask::rect(0, 0, 0.5, 1)).png().toBuffer();
+        check(px(pm, 1, 1) == px(pm, 8, 8) && dims(pm) == std::make_pair(400, 300), "pixelate with a mask");
+        check(!throws([&] { c().sharpen().median(3).png().toBuffer(); }), "sharpen + median");
+        check(throws([&] { c().median(4); }) && throws([&] { c().brightness(200); }) && throws([&] { c().gamma(0); }) &&
+                  throws([&] { c().pixelate(1); }) && throws([&] { c().hue(400); }),
+              "effects: bad arguments");
+        auto alphaFx = Image::load(alpha).negate().sepia().png().toBuffer();
+        check(metadata(alphaFx).hasAlpha, "effects keep transparency");
+        check(!throws([&] { Image::load(grey16).brightness(10).contrast(10).saturation(10).png().toBuffer(); }) &&
+                  !throws([&] { Image::load(grey).sepia().jpeg().toBuffer(); }),
+              "effects on 16-bit and greyscale");
+        auto exFx = Image::load(ex6).vignette();
+        check(exFx.width() == 200 && exFx.height() == 300, "effects on a rotated-EXIF photo");
+    }
+    // ---- masked blur
+    {
+        auto m = Mask::ellipse(0.5, 0.5, 0.25, 0.25);
+        check(m.width == 512 && m.pixels[256 * 512 + 256] == 255 && m.pixels[0] == 0, "Mask::ellipse");
+        auto r = Mask::rect(0, 0, 0.5, 1);
+        check(r.pixels[10 * 512 + 10] == 255 && r.pixels[10 * 512 + 500] == 0, "Mask::rect");
+        check(Mask::rect(0, 0, 1, 1).invert().pixels[5] == 0, "Mask::invert");
+        auto sharp = Image::load(cardPng).blurMasked(10, Mask::rect(0, 0, 1, 1)).png().toBuffer();
+        check(px(sharp, 31, 24) == px(Image::load(cardPng).png().toBuffer(), 31, 24), "blurMasked: subject stays sharp");
+        auto blurred = Image::load(cardPng).blurMasked(10, Mask::rect(0, 0, 0, 0)).png().toBuffer();
+        check(!near(px(blurred, 31, 24), {255, 0, 0}, 5), "blurMasked: background blurred");
+        auto g = analysisPixels(land, 32);
+        check(!throws([&] { Image::load(land).blurMasked(5, Mask::fromGray(g), 3).toBuffer(); }), "blurMasked with a mask from pixels");
+        check(throws([&] { Image::load(land).blurMasked(5, Mask{2, 2, {1, 2, 3}}); }), "blurMasked: bad mask");
+    }
+    // ---- geometry
+    {
+        auto r45 = Image::load(cardPng).rotate(45.0, Color{0, 0, 0, 0});
+        check(r45.width() > 64 && r45.height() > 48 && metadata(r45.png().toBuffer()).hasAlpha, "rotate 45 with transparent corners");
+        check(Image::load(cardPng).rotate(90.0, Color{}).width() == 48, "rotate(90.0) = the old 90 degree turn");
+        check(throws([&] { Image::load(cardPng).rotate(45); }), "rotate(int) still only multiples of 90");
+        auto padded = Image::load(cardPng).extend(10, 20, 30, 40, {255, 255, 255, 255});
+        check(padded.width() == 124 && padded.height() == 88, "extend");
+        auto trimmed = Image::load(padded.png().toBuffer()).trim();
+        check(trimmed.width() == 64 && trimmed.height() == 48, "trim removes the white border");
+        auto tAlpha = Image::load(Image::load(cardPng).extend(5, 5, 5, 5, {0, 0, 0, 0}).png().toBuffer()).trim();
+        check(tAlpha.width() == 64 && tAlpha.height() == 48, "trim transparency");
+        check(Image::create(20, 20, {255, 255, 255, 255}).trim().width() == 20, "trim: all background left alone");
+        check(throws([&] { Image::load(cardPng).extend(-1, 0, 0, 0, {}); }) && throws([&] { Image::load(cardPng).trim(300); }), "geometry: bad args");
+        check(Image::load(land).resize(800, 800, {.fit = Fit::Limit}).width() == 400, "Fit::Limit never enlarges");
+        check(Image::load(land).resize(200, 200, {.fit = Fit::Limit}).width() == 200, "Fit::Limit shrinks");
+        check(Image::load(land).resize(100, 100, {.fit = Fit::MinimumFit}).width() == 400, "Fit::MinimumFit never shrinks");
+        check(Image::load(land).resize(800, 800, {.fit = Fit::MinimumFit}).width() == 800, "Fit::MinimumFit enlarges");
+        auto lf = Image::load(land).resize(800, 100, {.fit = Fit::LimitFill});
+        check(lf.width() == 400 && lf.height() == 100, "Fit::LimitFill crops without enlarging");
+        auto bp = Image::load(land).resize(300, 300, {.fit = Fit::Contain, .blurredBackground = true}).png().toBuffer();
+        auto corner = px(bp, 2, 2);
+        check(dims(bp) == std::make_pair(300, 300) && !near(corner, {255, 255, 255}, 3), "Contain with a blurred background");
+    }
+    // ---- outputs and files
+    {
+        auto gf = Image::load(cardPng).gif({.colours = 16}).toBuffer();
+        check(startsWith(gf, "GIF8") && dims(gf) == std::make_pair(64, 48), "gif()");
+        auto tf = Image::load(land).tiff().toBuffer();
+        check((startsWith(tf, "II*") || startsWith(tf, "MM")) && dims(tf) == std::make_pair(400, 300), "tiff()");
+        check(!Image::load(land).tiff({.compression = TiffCompression::Jpeg}).toBuffer().empty(), "tiff with JPEG compression");
+        check(formatFromString("tif") == Format::Tiff && mimeType(Format::Gif) == "image/gif" && extension(Format::Tiff) == "tiff", "new formats");
+        check(throws([&] { Image::load(land).gif({.colours = 1}); }), "gif: bad colours");
+        std::string dir = "/tmp/vipspp-test-" + std::to_string(getpid());
+        std::system(("mkdir -p " + dir).c_str());
+        Image::load(land).resize(50, 50).toFile(dir + "/a.webp");
+        std::ifstream in(dir + "/a.webp", std::ios::binary);
+        std::string fileBytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        check(isWebp(fileBytes) && dims(fileBytes) == std::make_pair(50, 50), "toFile picks the format from the extension");
+        Image::load(land).png().toFile(dir + "/b.jpg");
+        std::ifstream in2(dir + "/b.jpg", std::ios::binary);
+        std::string b2((std::istreambuf_iterator<char>(in2)), std::istreambuf_iterator<char>());
+        check(isPng(b2), "toFile keeps an explicit format");
+        auto lf = Image::loadFile(std::string(VIPSPP_FIXTURES) + "/landscape.jpg");
+        check(lf.width() == 400 && dims(lf.resize(100, 0).toBuffer()) == std::make_pair(100, 75), "loadFile + shrink-on-load");
+        check(Image::loadFile(std::string(VIPSPP_FIXTURES) + "/exif6.jpg").width() == 200, "loadFile applies orientation");
+        check(throws([] { Image::loadFile("/nonexistent/x.jpg"); }), "loadFile: missing file");
+        check(throws([] { Image::loadFile(std::string(VIPSPP_FIXTURES) + "/garbage.bin"); }), "loadFile: garbage");
+        check(throws([] { Image::loadFile(std::string(VIPSPP_FIXTURES) + "/bomb.png"); }), "loadFile: pixel limit");
+        check(throws([] { Image::loadFile(std::string(VIPSPP_FIXTURES) + "/landscape.jpg[shrink=2]"); }), "loadFile: no [options] in paths");
+        check(throws([&] { Image::load(land).toFile(""); }), "toFile: bad path");
+        std::system(("rm -rf " + dir).c_str());
+    }
+    // ---- timeouts
+    {
+        auto slow = Image::create(4000, 4000, {10, 20, 30, 255});
+        slow.blur(200);
+        bool timedOut = false;
+        try {
+            slow.toBuffer(Deadline::in(std::chrono::milliseconds(50)));
+        } catch (const Error &e) {
+            timedOut = std::string(e.what()) == "vipspp: timed out";
+        }
+        check(timedOut, "toBuffer(Deadline) gives up");
+        check(!Image::load(land).toBuffer(Deadline::in(std::chrono::seconds(30))).empty(), "a generous deadline is fine");
+        auto lt = Image::load(land, {.timeoutMs = 1});
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        check(throws([&] { lt.toBuffer(); }), "LoadOptions::timeoutMs");
+        check(throws([&] { Image::load(land, {.timeoutMs = -1}); }), "timeoutMs must not be negative");
+    }
+    // ---- metadata() reads without copying, still safe
+    check(metadata(std::string_view(land)).width == 400, "metadata without a copy");
 }
