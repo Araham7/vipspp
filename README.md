@@ -188,6 +188,28 @@ Images are values: `Image b = a;` gives an independent copy, and `width()`, `hei
 Without a format call the output matches the input (GIF → PNG, or GIF with `allPages`; HEIC → AVIF).
 `toFile("out.webp")` picks the format from the extension unless you chose one.
 
+## Pages, frames and PDFs (0.4.0)
+
+```cpp
+auto info = vipspp::metadata(gifBytes);           // info.pages, info.delays (ms per frame), info.loop
+vipspp::Image::load(gifBytes, {.page = 2}).png();   // the third frame as a still
+vipspp::Image::load(gifBytes, {.allPages = true}).resize(200, 0).webp();  // still animated
+
+vipspp::configure({.allowPdf = true});              // once: switches on ONLY the PDF loader
+auto pdf = vipspp::Image::load(pdfBytes, {.page = 1, .dpi = 150, .allowPdf = true});  // page 2 at 150 dpi
+```
+
+| Option | Meaning |
+|---|---|
+| `LoadOptions::page` | 0-based frame / page to load (with `allPages`: that one and every later one) |
+| `LoadOptions::dpi` | PDF resolution, 1..1200 (0 = 72: one pixel per point) |
+| `LoadOptions::allowPdf` | this load may read a PDF (also needs `configure({.allowPdf = true})`) |
+| `Config::allowPdf` | unblock libvips' PDF loader (poppler) for the process; other untrusted loaders stay blocked |
+| `Info::delays`, `Info::loop` | frame delays in ms and loop count of an animation |
+
+PDFs come from a big, complex parser (poppler): only switch them on when you need them, keep the pixel
+limit and a timeout (`LoadOptions::timeoutMs`), and let only trusted users upload them if you can.
+
 ## Safe defaults for web servers
 
 - **EXIF orientation applied**: phone photos come out the right way up (`LoadOptions::autoOrient`).

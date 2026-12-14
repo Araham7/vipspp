@@ -6,6 +6,24 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- `LoadOptions::page` (0-based): load one frame of an animated GIF / WebP or one page of a PDF; with
+  `allPages`, that page and every later one. Shrink-on-load keeps working for the chosen page.
+- PDF input (libvips' poppler loader), off by default and switched on in two places: the process with
+  `configure({.allowPdf = true})` (unblocks only the PDF loader; every other "untrusted" loader stays
+  blocked) and each load with `LoadOptions::allowPdf`. `LoadOptions::dpi` (1..1200, default 72) sets
+  the page resolution. `Info::format` is `"pdf"`, `Info::pages` the page count, width / height the page
+  size at the requested dpi.
+- `metadata(bytes, LoadOptions)` (page, dpi, allowPdf); `analysisPixels` honours `page` and PDFs.
+- `Info::delays` (milliseconds per frame) and `Info::loop` for animations.
+
+### Fixed
+- `pages()` with `allPages` counts the frames actually loaded (from `page` on), not the file's total.
+- `overlay()` / `watermark(logo)` on an animation: a resized (read-once) layer is decoded to memory
+  first, since it is composited once per frame ("out of order read" before).
+
 ## [0.3.2] - 2026-12-15
 
 ### Fixed

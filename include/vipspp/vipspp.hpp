@@ -35,7 +35,7 @@
 #include <string_view>
 #include <vector>
 
-#define VIPSPP_VERSION "0.3.2"
+#define VIPSPP_VERSION "0.4.0"
 
 namespace vipspp {
 
@@ -138,6 +138,14 @@ struct LoadOptions {
     bool allPages = false;
     // > 0: toBuffer() gives up with Error("vipspp: timed out") this many milliseconds after load()
     int timeoutMs = 0;
+    // multi-page input (animated GIF / WebP frames, PDF pages): the first page to load, 0-based.
+    // Without allPages only this one page is loaded; with allPages, this page and every later one.
+    int page = 0;
+    // PDF only: resolution to render the page at, 1..1200 dots per inch (0 = 72, 1 point = 1 pixel)
+    double dpi = 0;
+    // PDF input is refused unless this is true AND configure({.allowPdf = true}) was called (the
+    // PDF loader, poppler, is one of libvips' "untrusted" loaders: switch it on only on purpose)
+    bool allowPdf = false;
 };
 
 // a point in time after which toBuffer() stops working on an image and throws "timed out"
@@ -238,11 +246,16 @@ struct Info {
     int height = 0;        // of one frame
     bool hasAlpha = false;
     int orientation = 1;   // EXIF orientation 1..8 (1 = upright)
-    int pages = 1;         // frames of an animated GIF / WebP (all processed only with LoadOptions::allPages)
+    int pages = 1;         // frames of an animated GIF / WebP, or pages of a PDF (all processed only with
+                           // LoadOptions::allPages)
+    std::vector<int> delays;  // animation: delay of each frame in milliseconds (empty for stills)
+    int loop = 0;             // animation: how often it plays, 0 = forever
 };
 
 // read the header only (no decoding, no copy of `bytes`): fast, safe for big files
 Info metadata(std::string_view bytes);
+// the same with load options: page (size of that page), dpi and allowPdf for PDFs
+Info metadata(std::string_view bytes, const LoadOptions &options);
 
 // decode at most maxSide x maxSide (shrink-on-load), upright, greyscale, 8 bit
 GrayPixels analysisPixels(std::string_view bytes, int maxSide, const LoadOptions &options = {});
@@ -353,6 +366,9 @@ class Image {
 struct Config {
     int concurrency = 0;     // threads per image operation; 0 = libvips default (number of cores)
     int cacheMaxOps = 0;     // libvips operation cache; 0 = off (predictable memory in servers)
+    // switch libvips' PDF loader (poppler) on for the whole process. Only the PDF loader: every other
+    // "untrusted" loader stays blocked. Each load must still ask for it with LoadOptions::allowPdf.
+    bool allowPdf = false;
 };
 void configure(const Config &c);
 

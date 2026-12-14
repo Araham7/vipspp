@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <mutex>
 #include <vector>
@@ -82,25 +83,53 @@ int pagesIn(const VImage &img) {
     return img.get_typeof(VIPS_META_N_PAGES) ? std::max(1, img.get_int(VIPS_META_N_PAGES)) : 1;
 }
 
+bool isPdf(const void *data, size_t len) {
+    return len >= 5 && std::memcmp(data, "%PDF-", 5) == 0;
+}
+
+// the loader options a LoadOptions asks for, as libvips' option string ("page=2,dpi=150")
+std::string loaderOptionString(const LoadOptions &o, bool pdf, bool withN) {
+    std::string out;
+    auto add = [&](const std::string &kv) { out += (out.empty() ? "" : ",") + kv; };
+    if (withN && o.allPages) add("n=-1");
+    if (o.page > 0) add("page=" + std::to_string(o.page));
+    if (pdf && o.dpi > 0) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "dpi=%g", o.dpi);
+        add(buf);
+    }
+    return out;
+}
+
+void checkLoadOptions(const LoadOptions &o) {
+    if (o.page < 0 || o.page > 100000) throw Error("vipspp: LoadOptions::page must be 0..100000");
+    if (o.dpi != 0 && !(o.dpi >= 1 && o.dpi <= 1200)) throw Error("vipspp: LoadOptions::dpi must be 1..1200 (or 0)");
+}
+
 // header only; `data` must stay alive while the image is used
-VImage headerFromBuffer(const void *data, size_t len, bool allPages) {
+VImage headerFromBuffer(const void *data, size_t len, const LoadOptions &o) {
     init();
+    checkLoadOptions(o);
     if (len == 0) throw Error("vipspp: empty input");
-    if (!vips_foreign_find_load_buffer(data, len)) {
+    bool pdf = isPdf(data, len);
+    if (pdf && !o.allowPdf) throw Error("vipspp: PDF input is not allowed (LoadOptions::allowPdf)");
+    const char *loader = vips_foreign_find_load_buffer(data, len);
+    if (!loader) {
         vips_error_clear();
+        if (pdf) throw Error("vipspp: PDF support is switched off (configure({.allowPdf = true}))");
         throw Error("vipspp: unsupported or corrupt image data");
     }
+    pdf = pdf || std::string(loader).rfind("pdfload", 0) == 0;
+    if (pdf && !o.allowPdf) throw Error("vipspp: PDF input is not allowed (LoadOptions::allowPdf)");
     return guarded("cannot read image", [&] {
-        auto opts = VImage::option();
-        if (allPages) opts->set("n", -1);
-        return VImage::new_from_buffer(data, len, "", opts);
+        return VImage::new_from_buffer(data, len, loaderOptionString(o, pdf, true).c_str());
     });
 }
 
-VImage loadHeader(const BlobPtr &blob, bool allPages = false) {
+VImage loadHeader(const BlobPtr &blob, const LoadOptions &o = {}) {
     size_t len = 0;
     const void *data = vips_blob_get(blob.get(), &len);
-    return headerFromBuffer(data, len, allPages);
+    return headerFromBuffer(data, len, o);
 }
 
 Info infoOf(const VImage &img) {
@@ -113,6 +142,14 @@ Info infoOf(const VImage &img) {
     i.width = swapsAxes(i.orientation) ? pageHeight : img.width();
     i.height = swapsAxes(i.orientation) ? img.width() : pageHeight;
     i.hasAlpha = img.has_alpha();
+    if (i.pages > 1 && img.get_typeof("delay")) {
+        try {
+            i.delays = img.get_array_int("delay");
+        } catch (const vips::VError &) {
+            vips_error_clear();
+        }
+    }
+    if (img.get_typeof("loop")) i.loop = img.get_int("loop");
     return i;
 }
 
@@ -613,20 +650,28 @@ bool supports(Format f) {
     return false;
 }
 
-Info metadata(std::string_view bytes) {
+Info metadata(std::string_view bytes) { return metadata(bytes, LoadOptions{}); }
+
+Info metadata(std::string_view bytes, const LoadOptions &o) {
     // header only: libvips reads straight from `bytes` (no copy), and we are done before returning
-    return infoOf(headerFromBuffer(bytes.data(), bytes.size(), false));
+    LoadOptions one = o;
+    one.allPages = false;  // the size of one page
+    return infoOf(headerFromBuffer(bytes.data(), bytes.size(), one));
 }
 
 GrayPixels analysisPixels(std::string_view bytes, int maxSide, const LoadOptions &o) {
     if (maxSide < 8 || maxSide > 4096) throw Error("vipspp: analysisPixels: maxSide must be 8..4096");
     auto blob = copyToBlob(bytes);
-    VImage header = loadHeader(blob);
+    LoadOptions one = o;
+    one.allPages = false;
+    VImage header = loadHeader(blob, one);
     Info info = infoOf(header);
     checkPixelLimit(header, o, 1);
+    std::string optionString = loaderOptionString(one, info.format == "pdf", false);
     return guarded("cannot analyse", [&] {
-        VImage small = VImage::thumbnail_buffer(blob.get(), maxSide,
-                                                VImage::option()->set("height", maxSide)->set("no_rotate", !o.autoOrient));
+        auto op = VImage::option()->set("height", maxSide)->set("no_rotate", !o.autoOrient);
+        if (!optionString.empty()) op->set("option_string", optionString.c_str());
+        VImage small = VImage::thumbnail_buffer(blob.get(), maxSide, op);
         if (small.has_alpha()) small = small.flatten(VImage::option()->set("background", std::vector<double>{255, 255, 255}));
         small = small.colourspace(VIPS_INTERPRETATION_B_W);
         if (small.bands() > 1) small = small[0];
@@ -725,6 +770,7 @@ struct Output {
 };
 
 struct Image::State {
+    std::string loadOptions;  // page / dpi for shrink-on-load (libvips option string)
     // what other images' pixels (overlay / watermark logos) are read from: kept alive as long as this
     // pipeline. Declared first: destroyed after everything that reads from it.
     std::vector<std::shared_ptr<const void>> deps;
@@ -774,7 +820,12 @@ Image::~Image() = default;
 namespace {
 void startImage(Image::State &s, const LoadOptions &o) {
     s.autoOrient = o.autoOrient;
-    s.pages = o.allPages ? pagesIn(s.img) : 1;
+    s.pages = 1;
+    if (o.allPages) {
+        // frames actually loaded (from `page` on): the strip's height / one frame's height
+        int ph = s.img.get_typeof(VIPS_META_PAGE_HEIGHT) ? s.img.get_int(VIPS_META_PAGE_HEIGHT) : s.img.height();
+        if (ph > 0 && ph <= s.img.height()) s.pages = s.img.height() / ph;
+    }
     if (s.pages > 1 && s.img.height() % s.pages != 0) s.pages = 1;  // odd frame sizes: first frame only
     checkPixelLimit(s.img, o, std::uint64_t(s.pages));
     if (o.timeoutMs < 0) throw Error("vipspp: LoadOptions::timeoutMs must be >= 0");
@@ -793,7 +844,8 @@ void startImage(Image::State &s, const LoadOptions &o) {
 Image Image::load(std::string_view bytes, const LoadOptions &o) {
     auto s = std::make_shared<State>();
     s->source = copyToBlob(bytes);
-    s->img = loadHeader(s->source, o.allPages);
+    s->img = loadHeader(s->source, o);
+    s->loadOptions = loaderOptionString(o, infoOf(s->img).format == "pdf", false);
     startImage(*s, o);
     return Image(s);
 }
@@ -801,16 +853,24 @@ Image Image::load(std::string_view bytes, const LoadOptions &o) {
 Image Image::loadFile(const std::string &path, const LoadOptions &o) {
     init();
     if (path.empty() || path.find('\0') != std::string::npos) throw Error("vipspp: loadFile: bad path");
+    checkLoadOptions(o);
     auto s = std::make_shared<State>();
+    bool pdf = false;
     s->img = guarded("cannot read file", [&] {
         // a source reads the file by name only: no "[option]" parsing in the path, loader from the content
         vips::VSource src = vips::VSource::new_from_file(path.c_str());
-        auto opts = VImage::option();
-        if (o.allPages) opts->set("n", -1);
-        VImage img = VImage::new_from_source(src, "", opts);
+        const char *loader = vips_foreign_find_load_source(src.get_source());
+        if (!loader) {
+            vips_error_clear();
+            throw Error("vipspp: unsupported or corrupt image file (or a loader that is switched off)");
+        }
+        pdf = std::string(loader).rfind("pdfload", 0) == 0;
+        if (pdf && !o.allowPdf) throw Error("vipspp: PDF input is not allowed (LoadOptions::allowPdf)");
+        VImage img = VImage::new_from_source(src, loaderOptionString(o, pdf, true).c_str());
         s->file = src;
         return img;
     });
+    s->loadOptions = loaderOptionString(o, pdf, false);
     startImage(*s, o);
     return Image(s);
 }
@@ -932,6 +992,7 @@ Image &Image::resizeBox(int width, int height, const ResizeOptions &o, bool enla
         s_->pristine = false;
         s_->img = guarded("cannot resize", [&] {
             auto op = opts()->set("no_rotate", !s_->autoOrient);
+            if (!s_->loadOptions.empty()) op->set("option_string", s_->loadOptions.c_str());
             if (s_->file) return VImage::thumbnail_source(*s_->file, w, op);
             return VImage::thumbnail_buffer(s_->source.get(), w, op);
         });
@@ -1244,6 +1305,9 @@ Image &Image::overlay(const Image &top, const OverlayOptions &o) {
     keepAlive(*s_, *top.s_);
     VImage layer = top.s_->settled();
     if (top.s_->pages > 1) layer = layer.extract_area(0, 0, layer.width(), top.s_->frameHeight());
+    // an animation composites the layer once per frame: a sequential (shrink-on-load / resized)
+    // layer can't be read more than once, so decode it to memory first
+    if (s_->pages > 1) layer = guarded("cannot overlay", [&] { return layer.copy_memory(); });
     s_->apply("cannot overlay", [&](const VImage &p) { return compose(p, layer, o); });
     return *this;
 }
@@ -1301,7 +1365,8 @@ Image &Image::watermark(const Image &logo, const WatermarkOptions &o) {
         VImage l = logo.s_->settled();
         if (logo.s_->pages > 1) l = l.extract_area(0, 0, l.width(), logo.s_->frameHeight());
         l = withAlpha(toRgb(l));
-        return srgb(l.resize(double(mw) / l.width(), VImage::option()->set("kernel", VIPS_KERNEL_LANCZOS3)));
+        VImage m = srgb(l.resize(double(mw) / l.width(), VImage::option()->set("kernel", VIPS_KERNEL_LANCZOS3)));
+        return s_->pages > 1 ? m.copy_memory() : m;  // used once per frame: read it once
     });
     s_->apply("cannot add a watermark", [&](const VImage &p) { return placeWatermark(p, mark, o); });
     return *this;
@@ -1639,6 +1704,12 @@ void configure(const Config &c) {
     init();
     if (c.concurrency > 0) vips_concurrency_set(c.concurrency);
     vips_cache_set_max(c.cacheMaxOps);
+#if VIPSPP_VIPS_AT_LEAST(8, 13)
+    // only the PDF loader (and its file / buffer / source variants): every other untrusted one stays blocked
+    vips_operation_block_set("VipsForeignLoadPdf", c.allowPdf ? FALSE : TRUE);
+#else
+    if (c.allowPdf) throw Error("vipspp: allowPdf needs libvips 8.13 or newer");
+#endif
 }
 
 std::string libvipsVersion() {

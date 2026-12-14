@@ -663,6 +663,49 @@ void newTests() {
         check(throws([&] { lt.toBuffer(); }), "LoadOptions::timeoutMs");
         check(throws([&] { Image::load(land, {.timeoutMs = -1}); }), "timeoutMs must not be negative");
     }
+    // ---- 0.4.0: pages, frame delays, PDF
+    {
+        auto gifBytes = fixture("anim.gif");
+        auto gi = metadata(gifBytes);
+        check(gi.pages > 1 && gi.delays.size() == std::size_t(gi.pages), "animated GIF: a delay per frame");
+        auto f0 = Image::load(gifBytes).png().toBuffer(), f1 = Image::load(gifBytes, {.page = 1}).png().toBuffer();
+        check(f0 != f1 && dims(f1) == std::make_pair(gi.width, gi.height), "LoadOptions::page picks a frame");
+        check(throws([&] { Image::load(gifBytes, {.page = 999}).toBuffer(); }), "page out of range");
+        check(throws([&] { Image::load(gifBytes, {.page = -1}); }), "negative page refused");
+        check(throws([&] { Image::load(land, {.dpi = 5000}); }), "dpi range");
+        auto anim = Image::load(gifBytes, {.allPages = true, .page = 1});
+        check(anim.pages() == gi.pages - 1, "allPages from page 1: the rest of the frames");
+        {  // a resized (shrink-on-load, read-once) layer on every frame of an animation
+            auto logo = Image::load(fixture("alpha.png")).resize(Image::load(fixture("alpha.png")).width() * 3 / 2, 0);
+            auto big = Image::load(gifBytes, {.allPages = true}).resize(480, 0).gif().toBuffer();  // tall frames: many tiles
+            auto out = Image::load(big, {.allPages = true}).overlay(logo, {.gravity = Gravity::SouthEast}).gif().toBuffer();
+            check(metadata(out).pages == gi.pages, "overlay a resized layer on every frame");
+            auto wm = Image::load(big, {.allPages = true}).watermark(Image::load(fixture("alpha.png")).resize(Image::load(fixture("alpha.png")).width() * 3 / 2, 0), {.sizePercent = 50}).gif().toBuffer();
+            check(metadata(wm).pages == gi.pages, "watermark a resized logo on every frame");
+        }
+
+        auto pdf = fixture("pages.pdf");
+        check(throws([&] { Image::load(pdf); }), "PDF refused without allowPdf");
+        check(throws([&] { metadata(pdf); }), "PDF metadata refused without allowPdf");
+        check(throws([&] { Image::load(pdf, {.allowPdf = true}).toBuffer(); }), "PDF refused while the loader is blocked");
+        configure({.allowPdf = true});
+        auto pi = metadata(pdf, {.allowPdf = true});
+        check(pi.format == "pdf" && pi.pages == 2 && pi.width == 300 && pi.height == 200, "PDF metadata: pages + page size");
+        auto p2 = metadata(pdf, {.page = 1, .allowPdf = true});
+        check(p2.width == 200 && p2.height == 300, "PDF page 2 size");
+        check(dims(Image::load(pdf, {.dpi = 144, .allowPdf = true}).png().toBuffer()) == std::make_pair(600, 400), "dpi 144 doubles the size");
+        auto page2 = Image::load(pdf, {.page = 1, .allowPdf = true}).resize(100, 0).png().toBuffer();
+        check(dims(page2) == std::make_pair(100, 150), "PDF page 2 + shrink-on-load");
+        auto px = vips::VImage::new_from_buffer(page2.data(), page2.size(), "").getpoint(50, 75);
+        check(px.size() >= 3 && px[2] > 200 && px[0] < 60, "page 2 is the blue one");
+        auto red = Image::load(pdf, {.allowPdf = true}).png().toBuffer();
+        auto rp = vips::VImage::new_from_buffer(red.data(), red.size(), "").getpoint(150, 100);
+        check(rp.size() >= 3 && rp[0] > 200 && rp[2] < 60, "page 1 is the red one");
+        auto pg = analysisPixels(pdf, 64, {.page = 1, .allowPdf = true});
+        check(pg.sourceWidth == 200 && pg.sourceHeight == 300, "analysisPixels on a PDF page");
+        configure({.allowPdf = false});
+        check(throws([&] { Image::load(pdf, {.allowPdf = true}).toBuffer(); }), "PDF blocked again");
+    }
     // ---- metadata() reads without copying, still safe
     check(metadata(std::string_view(land)).width == 400, "metadata without a copy");
 }
