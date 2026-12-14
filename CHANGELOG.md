@@ -6,6 +6,15 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-15
+
+### Fixed
+- `pixelate(block, mask)` and `blurMasked(sigma, mask)` read the Mask's pixels lazily: when the Mask
+  was destroyed (or changed) before `toBuffer()`, the result used freed memory, giving partly
+  pixelated / blurred results (heap use-after-free, found while adding face pixelation to imagepp).
+  `copy_memory()` doesn't copy an image that is already in memory; the mask is now copied with
+  `new_from_memory_copy`. Regression test.
+
 ## [0.3.1] - 2026-12-13
 
 ### Fixed

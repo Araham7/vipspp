@@ -285,9 +285,10 @@ VImage maskImage(const Mask &m, int w, int h) {
         throw Error("vipspp: mask: width and height must be 1..16383");
     if (m.pixels.size() != std::size_t(m.width) * std::size_t(m.height))
         throw Error("vipspp: mask: pixels must hold width * height bytes");
-    VImage img = VImage::new_from_memory(const_cast<std::uint8_t *>(m.pixels.data()), m.pixels.size(), m.width, m.height, 1,
-                                         VIPS_FORMAT_UCHAR)
-                     .copy_memory();  // own the pixels: `m` may go away
+    // a copy of the pixels: `m` may be gone before the image is written (copy_memory() would not copy
+    // here: the image is already in memory, so it would keep pointing at m.pixels)
+    VImage img = VImage::new_from_memory_copy(const_cast<std::uint8_t *>(m.pixels.data()), m.pixels.size(), m.width, m.height, 1,
+                                              VIPS_FORMAT_UCHAR);
     if (img.width() != w || img.height() != h)
         img = img.resize(double(w) / img.width(), VImage::option()->set("vscale", double(h) / img.height())->set("kernel", VIPS_KERNEL_LINEAR));
     if (img.width() != w || img.height() != h)  // rounding

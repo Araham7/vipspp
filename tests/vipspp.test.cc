@@ -544,6 +544,28 @@ void newTests() {
         check(px(pix, 1, 1) == px(pix, 8, 8), "pixelate: blocks");
         auto pm = Image::load(land).pixelate(10, Mask::rect(0, 0, 0.5, 1)).png().toBuffer();
         check(px(pm, 1, 1) == px(pm, 8, 8) && dims(pm) == std::make_pair(400, 300), "pixelate with a mask");
+        {
+            // the Mask may be gone before toBuffer(): the image must keep its own copy (0.3.2 fix)
+            Image late = Image::load(land);
+            {
+                Mask m = Mask::rect(0, 0, 1, 1);
+                late.pixelate(10, m);
+                std::fill(m.pixels.begin(), m.pixels.end(), 0);  // scribble on it, then let it die
+            }
+            Image lateBlur = Image::load(land);
+            {
+                Mask m = Mask::rect(0, 0, 0, 0);  // nothing sharp: blur everything
+                lateBlur.blurMasked(20, m);
+                std::fill(m.pixels.begin(), m.pixels.end(), 255);
+            }
+            std::vector<std::uint8_t> filler(4 << 20, 7);  // reuse freed memory
+            auto lp = late.png().toBuffer(), lb = lateBlur.png().toBuffer();
+            auto full = Image::load(land).pixelate(10).png().toBuffer();
+            check(px(lp, 1, 1) == px(full, 1, 1) && px(lp, 205, 155) == px(full, 205, 155) && filler[0] == 7,
+                  "pixelate(mask): the mask is copied (changing / freeing it later has no effect)");
+            check(px(lb, 200, 150) == px(Image::load(land).blur(20).png().toBuffer(), 200, 150),
+                  "blurMasked: the mask is copied");
+        }
         check(!throws([&] { c().sharpen().median(3).png().toBuffer(); }), "sharpen + median");
         check(throws([&] { c().median(4); }) && throws([&] { c().brightness(200); }) && throws([&] { c().gamma(0); }) &&
                   throws([&] { c().pixelate(1); }) && throws([&] { c().hue(400); }),
