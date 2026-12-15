@@ -222,6 +222,7 @@ limit and a timeout (`LoadOptions::timeoutMs`), and let only trusted users uploa
 - **Untrusted loaders blocked**: libvips' loaders that are not meant for internet input (ImageMagick,
   MATLAB, ...) are switched off.
 - **No operation cache**: memory use stays predictable under load (`vipspp::configure` to change).
+- **One worker thread per image operation** (`configure({.concurrency = N})` or `$VIPS_CONCURRENCY` to change): libvips can abort the process on some corrupt images when it uses several threads per image (a libvips threadpool race, see CHANGELOG 0.4.1). Run many images in parallel instead.
 - **Shrink-on-load**: when `resize()` comes first, JPEG and WebP are decoded directly at a smaller
   size (JPEG down to 1/8), so a big phone photo turned into a thumbnail costs a fraction of a full decode.
 

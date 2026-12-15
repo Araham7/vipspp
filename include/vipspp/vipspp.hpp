@@ -35,7 +35,7 @@
 #include <string_view>
 #include <vector>
 
-#define VIPSPP_VERSION "0.4.0"
+#define VIPSPP_VERSION "0.4.1"
 
 namespace vipspp {
 
@@ -364,7 +364,11 @@ class Image {
 
 // optional tuning, call before the first load; safe to skip
 struct Config {
-    int concurrency = 0;     // threads per image operation; 0 = libvips default (number of cores)
+    // worker threads per image operation. 0 = keep the vipspp default: 1 (or $VIPS_CONCURRENCY).
+    // More than 1 makes one big image faster, but with libvips up to at least 8.18 a corrupt image can
+    // then abort the whole process (a libvips threadpool race, see CHANGELOG 0.4.1): only raise it for
+    // trusted input.
+    int concurrency = 0;
     int cacheMaxOps = 0;     // libvips operation cache; 0 = off (predictable memory in servers)
     // switch libvips' PDF loader (poppler) on for the whole process. Only the PDF loader: every other
     // "untrusted" loader stays blocked. Each load must still ask for it with LoadOptions::allowPdf.

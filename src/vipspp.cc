@@ -30,6 +30,13 @@ void init() {
         vips_block_untrusted_set(TRUE);  // no ImageMagick / MATLAB / ... loaders for data from the internet
 #endif
         vips_cache_set_max(0);  // servers: predictable memory, every request does its own work
+        // One worker thread per image operation unless VIPS_CONCURRENCY or configure() says otherwise.
+        // libvips (8.15 .. 8.18 at least) can abort the whole process with
+        //   threadpool.c: vips_worker_allocate: assertion failed: (!pool->stop)
+        // when one worker fails on a corrupt image while another is starting its next work unit: the
+        // pool's "stop" flag is set by the main thread without the allocate lock. With a single worker
+        // that race cannot happen. Servers get their parallelism from many requests at once instead.
+        if (!g_getenv("VIPS_CONCURRENCY")) vips_concurrency_set(1);
     });
 }
 

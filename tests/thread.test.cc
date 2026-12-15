@@ -48,5 +48,29 @@ int main() {
     }
     for (auto &th : threads) th.join();
     std::printf("%d iterations, %d failures\n", done.load(), failures.load());
-    return failures == 0 && done == 1600 ? 0 : 1;
+
+    // Regression (0.4.1): a fuzzer-found corrupt GIF used to abort the process with libvips'
+    // "threadpool.c: assertion failed: (!pool->stop)" when libvips ran several worker threads per image.
+    // With the default (1 worker per operation) it must only ever throw vipspp::Error, from many
+    // application threads at once. Run 8 threads x 150 loads.
+    const std::string corrupt = fixture("fuzz-threadpool-race.gif");
+    std::atomic<int> rounds{0}, unexpected{0};
+    std::vector<std::thread> crashers;
+    for (int t = 0; t < 8; t++)
+        crashers.emplace_back([&, t] {
+            for (int i = 0; i < 150; i++) {
+                try {
+                    Image img = Image::load(corrupt, {.maxPixels = 2048 * 2048, .allPages = (i + t) % 2 == 0, .timeoutMs = 2000});
+                    img.resize(32, 32).png({.compression = 1});
+                    (void)img.toBuffer();
+                } catch (const Error &) {
+                } catch (...) {
+                    unexpected++;
+                }
+                rounds++;
+            }
+        });
+    for (auto &th : crashers) th.join();
+    std::printf("corrupt GIF: %d loads, %d unexpected exceptions\n", rounds.load(), unexpected.load());
+    return failures == 0 && done == 1600 && rounds == 1200 && unexpected == 0 ? 0 : 1;
 }

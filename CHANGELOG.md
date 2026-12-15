@@ -6,6 +6,31 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+### Fixed
+- A corrupt image could abort the whole process (not throw) with
+  `VIPS:ERROR:threadpool.c:296:vips_worker_allocate: assertion failed: (!pool->stop)`. Found by the CI
+  fuzzer (it failed now and then since 0.3.0) and reproduced locally: with 8 worker threads per image a
+  fuzzed GIF hit it within minutes; with 1 worker, 20 000 runs and a 6-minute fuzz run never did.
+  Cause: a race inside libvips' threadpool (present in 8.15.1 and still in libvips master as of
+  2026-12): when one worker fails on bad data, the main thread sets the pool's `stop` flag without the
+  allocate lock while another worker, already past its own check, asserts that `stop` is false. It is
+  not a vipspp bug and cannot be caught (`g_assert` aborts).
+  Workaround: vipspp now runs **1 worker thread per image operation** by default (`vips_concurrency_set(1)`
+  at start-up, unless `$VIPS_CONCURRENCY` is set or `configure({.concurrency = N})` is called). With one
+  worker the race cannot happen. Servers get their parallelism from many requests at once (imagepp's
+  TRANSFORM_CONCURRENCY), so throughput is unchanged; one large image alone takes a little longer
+  (measured on a 2-core runner: 2352x1568 JPEG → 800 px WebP + a blur, 163 ms with 1 thread, 186 ms
+  with 2 — no loss there).
+- `Config::concurrency`: 0 now means "keep the vipspp default (1)"; it used to mean "number of cores".
+  Raise it only for trusted input.
+
+### Tests
+- `tests/fixtures/fuzz-threadpool-race.gif` (the fuzzer's input) is replayed 1200 times from 8
+  application threads in `vipspp_thread_test` (also under ThreadSanitizer in CI): it must only ever
+  throw `vipspp::Error`. The fuzz job keeps uploading any crash input as a CI artifact.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
