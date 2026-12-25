@@ -6,6 +6,16 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-25 — faster linear-light scaling
+
+### Changed
+- `ResizeOptions::linear` on an 8-bit sRGB or grey JPEG without an ICC profile (most photos): the
+  JPEG is decoded at 1/2, 1/4 or 1/8 where at least 2x of scaling is left for the linear-light step,
+  and the linear values are kept as 16-bit numbers (a lookup table each way) instead of floats, with
+  the same Lanczos3 resize. Against a linear-light reference it stays as accurate (SSIM 0.9591 vs
+  0.9596, 16 crops) and it is about 1.2x to 2x faster. Cover crops with attention / entropy and any
+  other picture keep libvips' own `thumbnail(linear)`.
+
 ## [0.7.0] - 2026-12-25 — more accurate pictures, when asked for
 
 ### Added
