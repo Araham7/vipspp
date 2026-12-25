@@ -35,7 +35,7 @@
 #include <string_view>
 #include <vector>
 
-#define VIPSPP_VERSION "0.6.1"
+#define VIPSPP_VERSION "0.7.0"
 
 namespace vipspp {
 
@@ -100,6 +100,9 @@ struct ResizeOptions {
     Color background{255, 255, 255, 255};  // Contain: colour of the padding (a = 0: transparent)
     bool blurredBackground = false;   // Contain: pad with a blurred, enlarged copy of the image instead
                                       // of `background` (Cloudinary c_pad,b_blurred)
+    bool linear = false;              // 0.7.0: scale in linear light (averages light, not sRGB numbers:
+                                      // more accurate, keeps small bright details; slower, as a JPEG / WebP
+                                      // can't be shrunk while it is decoded)
 };
 
 // round(RoundMax) = ellipse touching the edges (a circle for a square image)
@@ -165,6 +168,8 @@ struct WebpOptions {
     int quality = 80;  // 1..100 (ignored when lossless)
     bool lossless = false;
     int effort = 4;  // 0 (fast) .. 6 (small)
+    bool smartSubsample = false;  // 0.7.0: sharp RGB -> YUV (libwebp sharp_yuv): truer colours, mostly at
+                                  // coloured edges and small text; ~5% bigger and ~25% slower to encode
 };
 struct AvifOptions {
     int quality = 50;  // 1..100; AVIF looks good at lower numbers than JPEG
