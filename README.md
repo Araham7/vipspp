@@ -324,6 +324,30 @@ int n = std::max(1, cores / rendersRunningNow);
 auto webp = vipspp::Image::load(bytes).resize(400, 300).webp().threads(n).toBuffer();
 ```
 
+## More accurate pictures (0.7.0, faster in 0.7.1)
+
+Two options, both off by default, so the fast path stays as it is:
+
+| Option | What it does | Cost |
+|---|---|---|
+| `ResizeOptions::linear` | scales in linear light: averages light, not sRGB numbers, so small bright details and fine patterns keep their brightness | slower; 0.7.1 decodes a JPEG at 1/2, 1/4 or 1/8 where 2x of scaling is left and uses 16-bit linear values, same accuracy, ~1.2x to 2x faster than 0.7.0 |
+| `WebpOptions::smartSubsample` | sharp RGB -> YUV (libwebp sharp_yuv): truer colours at coloured edges and in small text | ~5% bigger files, ~25% slower encode |
+
+```cpp
+auto webp = vipspp::Image::load(bytes)
+                .resize(400, 300, {.linear = true})
+                .webp({.quality = 80, .smartSubsample = true})
+                .toBuffer();
+```
+
+Together (imagepp's `fl_accurate`), against a linear-light reference at q 80: SSIM 0.960 and colour
+error 3.17 dE; Thumbor 0.946 / 3.94, imaginary 0.944 / 3.97, imgproxy 0.935 / 4.21. The 16-bit fast
+path covers 8-bit sRGB or grey JPEGs without an ICC profile; other pictures and attention / entropy
+crops use libvips' own `thumbnail(linear)`.
+
+Since 0.6.1 a fill crop keeps the exact aspect ratio (one scale for both sides) and gives the same
+pixels as libvips' `thumbnail(crop=centre)`.
+
 ## Command-line example
 
 ```bash
