@@ -6,6 +6,18 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-25 — fill crops keep the aspect ratio
+
+### Fixed
+- `resize(w, h)` with `Fit::Cover` and a position or focus point (and, since 0.6.0, the default
+  `Position::Centre`) scaled the picture to `ceil(W * scale) x ceil(H * scale)` with a forced
+  (stretching) resize, so one side came out up to a pixel too long: a 1000x872 picture in a 300x300 box
+  became 345x300 (0.3% wider) before the box was cut. It now fits the side that decides the scale and
+  lets the other follow, so both sides use one scale, as libvips' own `thumbnail(crop=centre)` does.
+- The centre box is placed as libvips (and vipspp before 0.6.0) places it: with an odd margin the extra
+  pixel goes to the right / bottom. A centre fill crop now gives the same pixels as
+  `vips_thumbnail(crop=centre)` again (new test).
+
 ## [0.6.0] - 2026-12-25 — libvips threads for one image
 
 ### Added
