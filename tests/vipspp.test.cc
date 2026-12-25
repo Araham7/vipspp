@@ -182,6 +182,27 @@ int main() {
         split.assign(static_cast<char *>(buf), len);
         g_free(buf);
     }
+    // ---- fill crops keep the aspect ratio: the same pixels as libvips' own thumbnail(crop=centre)
+    // (before 0.6.1 a 1000x872 picture in a 300x300 box was scaled to 345x300, 0.3% wider, then cut)
+    {
+        auto band = [](int seed) {
+            return vips::VImage::gaussnoise(1000, 872, vips::VImage::option()->set("mean", 128.0)->set("sigma", 60.0)->set("seed", seed));
+        };
+        auto rgb = band(1).bandjoin(band(2)).bandjoin(band(3)).cast(VIPS_FORMAT_UCHAR).copy(
+            vips::VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+        VipsBlob *blob = rgb.pngsave_buffer(vips::VImage::option()->set("compression", 1));
+        std::string noise(static_cast<const char *>(VIPS_AREA(blob)->data), VIPS_AREA(blob)->length);
+        vips_area_unref(VIPS_AREA(blob));
+        for (auto [w, h] : {std::pair{300, 300}, std::pair{1200, 800}, std::pair{200, 400}}) {
+            std::string out = Image::load(noise).resize(w, h).png().toBuffer();
+            auto mine = vips::VImage::new_from_buffer(out.data(), out.size(), "");
+            auto ref = vips::VImage::thumbnail_buffer(noise.data(), noise.size(), w,
+                                                      vips::VImage::option()->set("height", h)->set("crop", VIPS_INTERESTING_CENTRE));
+            bool same = mine.width() == ref.width() && mine.height() == ref.height() &&
+                        (mine.cast(VIPS_FORMAT_INT) - ref.cast(VIPS_FORMAT_INT)).abs().max() <= 1;
+            check(same, "cover " + std::to_string(w) + "x" + std::to_string(h) + " of 1000x872 = libvips thumbnail crop=centre (one scale)");
+        }
+    }
     // ---- gravity / focus crops
     auto west = Image::load(split).resize(100, 100, {.position = Position::West}).png().toBuffer();
     check(dims(west) == std::make_pair(100, 100) && near(px(west, 50, 50), {255, 0, 0}), "Position::West keeps the left (red)");

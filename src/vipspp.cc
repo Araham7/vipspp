@@ -972,15 +972,24 @@ Image &Image::resize(int width, int height, const ResizeOptions &in) {
         }
         double scale = std::max(double(width) / W, double(height) / H);
         if (o.withoutEnlargement) scale = std::min(scale, 1.0);
-        int tw = std::max(1, int(std::ceil(W * scale - 1e-6))), th = std::max(1, int(std::ceil(H * scale - 1e-6)));
-        if (tw != W || th != H) resizeBox(tw, th, ResizeOptions{.fit = Fit::Fill});
-        else s_->settle();
-        tw = s_->img.width();
-        th = s_->frameHeight();
+        // 0.6.1: one scale for both sides. Before, fill (force) to ceil(W * scale) x ceil(H * scale) stretched the
+        // picture by up to a pixel on one side (e.g. 1000x872 -> 345x300 for a 300x300 box, 0.3% wider);
+        // fitting the side that decides the scale and letting the other follow keeps the aspect ratio,
+        // the same as libvips' thumbnail(crop=centre).
+        if (scale == 1.0) s_->settle();
+        else if (double(width) / W >= double(height) / H) resizeBox(width, 0, ResizeOptions{.fit = Fit::Inside});
+        else resizeBox(0, height, ResizeOptions{.fit = Fit::Inside});
+        int tw = s_->img.width();
+        int th = s_->frameHeight();
         int cw = std::min(width, tw), ch = std::min(height, th);
         double fx = std::clamp(focus->x, 0.0, 1.0), fy = std::clamp(focus->y, 0.0, 1.0);
         int left = std::clamp(int(std::lround(fx * tw - cw / 2.0)), 0, tw - cw);
         int top = std::clamp(int(std::lround(fy * th - ch / 2.0)), 0, th - ch);
+        if (!o.focus && o.position == Position::Centre) {
+            // the same box as libvips' crop=centre (and vipspp before 0.6.0): an odd margin puts the extra pixel on the right / bottom
+            left = (tw - cw) / 2;
+            top = (th - ch) / 2;
+        }
         s_->apply("cannot crop", [&](const VImage &p) { return p.extract_area(left, top, cw, ch); });
         if (!o.focus && o.position == Position::Centre) {
             // as before, the centre crop is kept in memory, so the Image can still be written twice or

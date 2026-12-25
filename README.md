@@ -84,6 +84,9 @@ saturated colour, edges: libvips' smart crop), `Entropy` (the busiest area), or 
 `North`, `NorthEast`, `East`, ... `NorthWest`. `focus = Focus{x, y}` (0..1) crops around any point,
 e.g. a face found by your own detector.
 
+Since 0.6.1 a fill crop keeps the exact aspect ratio (one scale for both sides) and gives the same
+pixels as libvips' `thumbnail(crop=centre)`.
+
 ### Avatars and effects (0.2.0)
 
 ```cpp
