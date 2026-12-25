@@ -222,7 +222,7 @@ limit and a timeout (`LoadOptions::timeoutMs`), and let only trusted users uploa
 - **Untrusted loaders blocked**: libvips' loaders that are not meant for internet input (ImageMagick,
   MATLAB, ...) are switched off.
 - **No operation cache**: memory use stays predictable under load (`vipspp::configure` to change).
-- **One worker thread per image operation** (`configure({.concurrency = N})` or `$VIPS_CONCURRENCY` to change): libvips can abort the process on some corrupt images when it uses several threads per image (a libvips threadpool race, see CHANGELOG 0.4.1). Run many images in parallel instead.
+- **One worker thread per image operation** (`configure({.concurrency = N})` or `$VIPS_CONCURRENCY` to change): an unfixed libvips can abort the process on some corrupt images when it uses several threads per image (a libvips threadpool race, see CHANGELOG 0.4.1). Run many images in parallel instead, or use the fixed libvips: [Multi-threaded libvips](#multi-threaded-libvips-050).
 - **Shrink-on-load**: when `resize()` comes first, JPEG and WebP are decoded directly at a smaller
   size (JPEG down to 1/8), so a big phone photo turned into a thumbnail costs a fraction of a full decode.
 
@@ -230,7 +230,8 @@ Errors throw `vipspp::Error`.
 
 ### Threads
 
-All calls block (CPU work); libvips itself spreads one image over all cores. In an event-loop server
+All calls block (CPU work). libvips can spread one image over several cores, but vipspp keeps it to
+one thread per image by default (see [Multi-threaded libvips](#multi-threaded-libvips-050)). In an event-loop server
 (Drogon, Express++) run them off the loop, for example with `express::offload`:
 
 ```cpp
@@ -243,6 +244,76 @@ Use one `Image` per thread; different threads can process different images at th
 `const` calls (`toBuffer()`, `width()`) on one image are safe from several threads. CI runs the tests
 under AddressSanitizer + UBSan, an 8-thread test under ThreadSanitizer, and a libFuzzer target
 (`-DVIPSPP_BUILD_FUZZERS=ON`, clang) for 60 seconds on every push.
+
+## Multi-threaded libvips (0.5.0)
+
+> **To use more than one libvips thread per image safely, you must use the fixed libvips from
+> https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race** (build it with
+> `scripts/build-fixed-libvips.sh`, below). The libvips from `apt`, Homebrew or the libvips releases
+> does not have the fix yet. With it, keep the default of 1 thread.
+
+**Why.** Every libvips release up to at least 8.19 has a race in its threadpool: when one worker thread
+fails on a corrupt image, the main thread sets the pool's `stop` flag without the lock, while another
+worker that has already passed its own check asserts that `stop` is false. On builds with asserts
+(Ubuntu 24.04's 8.15.1 package, any debug build) this **aborts the whole process**; on newer release
+builds the assert is compiled out but the race is still there. It needs two or more threads per
+image, so vipspp 0.4.1 made 1 thread the default. The fix (set `stop` under the lock, about 10 lines in
+`libvips/iofuncs/threadpool.c`) is reported upstream as
+[libvips/libvips#5430](https://github.com/libvips/libvips/issues/5430) with the pull request
+[libvips/libvips#5431](https://github.com/libvips/libvips/pull/5431). Until it is merged and released,
+the fork is the only libvips with it. **When a libvips release has the fix, the fork is not needed any
+more**: this section will then say from which version.
+
+```mermaid
+flowchart TD
+    A[Your libvips] --> B{Built from Araham7/libvips<br/>fix-threadpool-stop-race?}
+    B -- "no (apt, brew, libvips release)" --> C["keep the default: 1 thread per image<br/>libvipsThreadpoolFixed() == false"]
+    B -- yes --> D["configure({.concurrency = N}) or -1 = all cores<br/>libvipsThreadpoolFixed() == true"]
+    C --> E[a corrupt upload throws vipspp::Error]
+    D --> E
+    C -. "concurrency > 1 here" .-> F[a corrupt upload can abort the process]
+```
+
+**Build the fixed libvips** (Ubuntu 24.04; other systems: the same `-dev` packages under their names):
+
+```bash
+sudo apt install build-essential cmake pkg-config git meson ninja-build \
+  libglib2.0-dev libexpat1-dev libarchive-dev libcgif-dev libexif-dev libfftw3-dev libfontconfig1-dev \
+  libhwy-dev libimagequant-dev libjpeg-turbo8-dev libjxl-dev liblcms2-dev libopenjp2-7-dev libpango1.0-dev \
+  libpoppler-glib-dev librsvg2-dev libspng-dev libtiff-dev libwebp-dev zlib1g-dev libde265-dev libaom-dev
+
+git clone https://github.com/Araham7/vipspp && cd vipspp
+sudo scripts/build-fixed-libvips.sh /usr/local     # libheif 1.23.7 + libvips 8.19.1 with the fix
+cmake -S . -B build && cmake --build build -j       # prints "vipspp: libvips 8.19.1, threadpool fix: ON"
+ctest --test-dir build --output-on-failure          # also runs vipspp_multithread_test
+sudo cmake --install build
+```
+
+The script fetches the fork at a pinned commit (`LIBVIPS_REF` to change it), stops if the fix is not in
+that source, and marks the libvips it installs (`threadpool_fix=1` in `vips.pc`). vipspp's CMake reads
+that mark, so `vipspp::libvipsThreadpoolFixed()` is `true` only on that libvips
+(`-DVIPSPP_LIBVIPS_THREADPOOL_FIX=ON` says so by hand). It also builds libheif 1.23.7, because libvips
+8.18.6+ treats HEIC / AVIF input as untrusted with an older libheif (Ubuntu 24.04 has 1.17.6), and vipspp
+blocks untrusted loaders: without it HEIC and AVIF uploads would stop working. With a prefix other than
+`/usr/local`, point `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH` at it. If vipspp is later run with another
+`libvips.so` than the one it was built on, `libvipsThreadpoolFixed()` can be wrong.
+
+**Use it:**
+
+```cpp
+if (vipspp::libvipsThreadpoolFixed())
+    vipspp::configure({.concurrency = -1});  // one libvips thread per CPU core; or a number
+std::printf("%d libvips threads per image\n", vipspp::concurrency());
+```
+
+| | |
+|---|---|
+| `Config::concurrency` | `0` = keep the default (1, or `$VIPS_CONCURRENCY`), `N` = N threads, `-1` = one per CPU core |
+| `vipspp::concurrency()` | threads libvips uses per image right now |
+| `vipspp::libvipsThreadpoolFixed()` | vipspp was built on the fixed libvips |
+
+More threads per image make **one big image** faster; a server that already runs many images at once
+(one per request) gains less. Measured numbers: CHANGELOG 0.5.0.
 
 ## Command-line example
 

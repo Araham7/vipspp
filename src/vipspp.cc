@@ -9,6 +9,7 @@
 #include <cstring>
 #include <cstdio>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #define VIPSPP_VIPS_AT_LEAST(maj, min) \
@@ -31,11 +32,13 @@ void init() {
 #endif
         vips_cache_set_max(0);  // servers: predictable memory, every request does its own work
         // One worker thread per image operation unless VIPS_CONCURRENCY or configure() says otherwise.
-        // libvips (8.15 .. 8.18 at least) can abort the whole process with
+        // An unfixed libvips (8.15 .. 8.19 at least, libvips/libvips#5430) can abort the whole process with
         //   threadpool.c: vips_worker_allocate: assertion failed: (!pool->stop)
         // when one worker fails on a corrupt image while another is starting its next work unit: the
         // pool's "stop" flag is set by the main thread without the allocate lock. With a single worker
         // that race cannot happen. Servers get their parallelism from many requests at once instead.
+        // The default stays 1 even with the fixed libvips (libvipsThreadpoolFixed()): the caller
+        // decides, with configure({.concurrency = N}).
         if (!g_getenv("VIPS_CONCURRENCY")) vips_concurrency_set(1);
     });
 }
@@ -1709,7 +1712,9 @@ void Image::toFile(const std::string &path) const {
 
 void configure(const Config &c) {
     init();
+    if (c.concurrency < -1) throw Error("vipspp: configure: concurrency must be -1 (one per core), 0 (default) or more");
     if (c.concurrency > 0) vips_concurrency_set(c.concurrency);
+    if (c.concurrency == -1) vips_concurrency_set(static_cast<int>(std::max(1u, std::thread::hardware_concurrency())));
     vips_cache_set_max(c.cacheMaxOps);
 #if VIPSPP_VIPS_AT_LEAST(8, 13)
     // only the PDF loader (and its file / buffer / source variants): every other untrusted one stays blocked
@@ -1722,6 +1727,19 @@ void configure(const Config &c) {
 std::string libvipsVersion() {
     init();
     return vips_version_string();
+}
+
+int concurrency() {
+    init();
+    return vips_concurrency_get();
+}
+
+bool libvipsThreadpoolFixed() {
+#if defined(VIPSPP_LIBVIPS_THREADPOOL_FIX) && VIPSPP_LIBVIPS_THREADPOOL_FIX
+    return true;
+#else
+    return false;
+#endif
 }
 
 }  // namespace vipspp

@@ -34,6 +34,48 @@ jobs:
           sudo cmake --install build
           test -f /usr/local/lib/cmake/vipspp/vipsppConfig.cmake
 
+  fixed-libvips:
+    # 0.5.0: several libvips threads per image on the libvips with the threadpool race fix
+    # (https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race, libvips/libvips#5430).
+    # libvips is built as a debug build, so its asserts are on: an unfixed libvips aborts here now and then.
+    name: Multi-threaded on the fixed libvips (Araham7/libvips)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools + format libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config git meson ninja-build \
+            libglib2.0-dev libexpat1-dev libarchive-dev libcgif-dev libexif-dev libfftw3-dev libfontconfig1-dev \
+            libhwy-dev libimagequant-dev libjpeg-turbo8-dev libjxl-dev liblcms2-dev libopenjp2-7-dev libpango1.0-dev \
+            libpoppler-glib-dev librsvg2-dev libspng-dev libtiff-dev libwebp-dev zlib1g-dev libde265-dev libaom-dev
+
+      - uses: actions/cache@v4
+        id: libvips
+        with:
+          path: ~/vips-fixed
+          key: vips-fixed-debug-${{ hashFiles('scripts/build-fixed-libvips.sh') }}
+
+      - name: Build libheif + the fixed libvips (debug, asserts on)
+        if: steps.libvips.outputs.cache-hit != 'true'
+        run: LIBVIPS_BUILDTYPE=debug scripts/build-fixed-libvips.sh "$HOME/vips-fixed"
+
+      - name: Build
+        run: |
+          export PKG_CONFIG_PATH=$HOME/vips-fixed/lib/pkgconfig
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug | tee cmake.log
+          grep -q "threadpool fix: ON" cmake.log
+          cmake --build build -j"$(nproc)"
+
+      - name: Test (every test, plus the multi-threaded one)
+        env:
+          LD_LIBRARY_PATH: /home/runner/vips-fixed/lib
+          VIPS_WARNING: "0"  # the corrupt GIF prints thousands of libvips warnings otherwise
+        run: |
+          ctest --test-dir build --output-on-failure
+          VIPSPP_MT_ROUNDS=600 ./build/vipspp_multithread_test
+
   asan-ubsan:
     name: AddressSanitizer + UndefinedBehaviorSanitizer
     runs-on: ubuntu-24.04

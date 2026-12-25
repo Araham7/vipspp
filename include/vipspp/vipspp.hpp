@@ -35,7 +35,7 @@
 #include <string_view>
 #include <vector>
 
-#define VIPSPP_VERSION "0.4.1"
+#define VIPSPP_VERSION "0.5.0"
 
 namespace vipspp {
 
@@ -365,9 +365,11 @@ class Image {
 // optional tuning, call before the first load; safe to skip
 struct Config {
     // worker threads per image operation. 0 = keep the vipspp default: 1 (or $VIPS_CONCURRENCY).
-    // More than 1 makes one big image faster, but with libvips up to at least 8.18 a corrupt image can
-    // then abort the whole process (a libvips threadpool race, see CHANGELOG 0.4.1): only raise it for
-    // trusted input.
+    // N > 0 = N threads, -1 = one per CPU core.
+    // More than 1 makes one big image faster, but with an unfixed libvips (every release up to at least
+    // 8.19, libvips/libvips#5430) a corrupt image can then abort the whole process. Use it with the
+    // fixed libvips from https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race
+    // (scripts/build-fixed-libvips.sh, see libvipsThreadpoolFixed()) or only for trusted input.
     int concurrency = 0;
     int cacheMaxOps = 0;     // libvips operation cache; 0 = off (predictable memory in servers)
     // switch libvips' PDF loader (poppler) on for the whole process. Only the PDF loader: every other
@@ -377,5 +379,16 @@ struct Config {
 void configure(const Config &c);
 
 std::string libvipsVersion();  // "8.15.1"
+
+// worker threads libvips uses per image operation right now (1 unless configure() or
+// $VIPS_CONCURRENCY changed it)
+int concurrency();
+
+// true when vipspp was built against a libvips with the threadpool race fix (libvips/libvips#5430):
+// the one that scripts/build-fixed-libvips.sh installs from Araham7/libvips (it checks the fix is in
+// the source and marks libvips' pkg-config file), or when built with -DVIPSPP_LIBVIPS_THREADPOOL_FIX=ON.
+// Only then is configure({.concurrency > 1}) safe for untrusted images. It describes the libvips seen
+// at build time: if a different libvips.so is loaded at run time, it can be wrong.
+bool libvipsThreadpoolFixed();
 
 }  // namespace vipspp

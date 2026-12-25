@@ -6,6 +6,40 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25 — Several libvips threads per image, on the fixed libvips
+
+The libvips threadpool race behind 0.4.1 is fixed in https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race
+(reported upstream as libvips/libvips#5430, pull request #5431, not merged yet). On that libvips,
+vipspp can safely run several libvips threads per image. **The default stays 1 thread**, on every
+libvips: you switch it on.
+
+### Added
+- `scripts/build-fixed-libvips.sh [PREFIX]`: builds libheif 1.23.7 and the fixed libvips (fork commit
+  `08f17c3` = libvips master `e5f525e`, 8.19.1, + the fix) and installs them. It stops if the fix is not
+  in the source, and marks the libvips it installs (`threadpool_fix=1` in `vips.pc`). `LIBVIPS_REF`,
+  `LIBVIPS_BUILDTYPE` (`debug` keeps libvips' asserts), `LIBHEIF=0` (use the system libheif).
+  libheif: libvips 8.18.6+ treats HEIC / AVIF input as untrusted with libheif older than 1.23.2, and
+  vipspp blocks untrusted loaders, so with Ubuntu's libheif 1.17.6 HEIC and AVIF would not load.
+- `vipspp::libvipsThreadpoolFixed()`: true when vipspp was built on that libvips (CMake reads the
+  mark; `-DVIPSPP_LIBVIPS_THREADPOOL_FIX=ON` says so by hand).
+- `vipspp::concurrency()`: libvips threads per image right now.
+- `Config::concurrency = -1`: one libvips thread per CPU core. Values below -1 throw `vipspp::Error`.
+- README "Multi-threaded libvips": why the fork is needed, how to build it, a Mermaid diagram.
+
+### Tests
+- `vipspp_multithread_test` (`-DVIPSPP_TEST_MULTITHREAD=ON`, on by default on the fixed libvips):
+  8 libvips threads per image, the fuzzer's corrupt GIF loaded 2,400 times from 8 application threads
+  (`VIPSPP_MT_ROUNDS`), normal renders must match the 1-thread result, `-1` and bad values checked.
+  Measured on a 4-core machine, debug builds of libvips (asserts on), 20 runs each:
+  libvips master `e5f525e` without the fix: 2 of 20 runs aborted with `(!pool->stop)`;
+  the fork with the fix: 0 of 20.
+- CI job "Multi-threaded on the fixed libvips": builds libheif + the fork as a debug build (cached), then
+  every test plus the multi-threaded one. The other jobs stay on Ubuntu's libvips 8.15.1 with 1 thread.
+
+### Measured (4 cores, release build of the fork)
+- One 6000x4000 JPEG to a 1600x1200 sharpened WebP: 415 ms with 1 thread, 335 ms with 2, 316 ms with 4.
+- In imagepp (see its README): one render at a time 42 → 29-31 ms; at full load the same ~80 renders/s.
+
 ## [0.4.1] - 2026-12-15
 
 ### Fixed
