@@ -711,6 +711,14 @@ void newTests() {
         configure({.allowPdf = false});
         check(throws([&] { Image::load(pdf, {.allowPdf = true}).toBuffer(); }), "PDF blocked again");
     }
+    // ---- 0.6.0: threads(n) for one toBuffer(): same picture, bad values refused
+    {
+        auto a = Image::load(land).resize(200, 0).png().threads(1).toBuffer();
+        auto b = Image::load(land).resize(200, 0).png().threads(libvipsThreadpoolFixed() ? 4 : 1).toBuffer();
+        check(a == b, "threads(n) gives the same PNG bytes");
+        check(throws([&] { Image::load(land).threads(-1); }), "threads(-1) -> Error");
+        check(throws([&] { Image::load(land).threads(65); }), "threads(65) -> Error");
+    }
     // ---- metadata() reads without copying, still safe
     check(metadata(std::string_view(land)).width == 400, "metadata without a copy");
 }

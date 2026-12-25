@@ -35,7 +35,7 @@
 #include <string_view>
 #include <vector>
 
-#define VIPSPP_VERSION "0.5.0"
+#define VIPSPP_VERSION "0.6.0"
 
 namespace vipspp {
 
@@ -342,6 +342,11 @@ class Image {
 
     Image &keepMetadata(bool keep = true);  // default: metadata removed. true = keep everything
     Image &keepMetadata(const MetadataKeep &keep);
+    // 0.6.0: libvips threads for this image's toBuffer() only (1..64; 0 = the global concurrency()),
+    // and for a centre fill crop (resize) made after it.
+    // A busy server gives each image 1 thread, an idle one several, without changing the global
+    // setting. Several threads need the fixed libvips (libvipsThreadpoolFixed()), like configure().
+    Image &threads(int n);
 
     Format outputFormat() const;
     int width() const;   // of the image as it would be written now (one frame)

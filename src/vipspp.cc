@@ -784,6 +784,7 @@ struct Output {
     double dither = 1.0;
     bool interlace = false;
     TiffCompression tiff = TiffCompression::Lzw;
+    int threads = 0;  // threads(): libvips threads for this toBuffer(), 0 = global
 };
 
 struct Image::State {
@@ -903,7 +904,11 @@ std::optional<Focus> focusOf(Position p) {
         case Position::SouthWest: return Focus{0, 1};
         case Position::West: return Focus{0, 0.5};
         case Position::NorthWest: return Focus{0, 0};
-        default: return std::nullopt;
+        // 0.6.0: the centre too. libvips' thumbnail(crop=centre) first makes the whole scaled image in
+        // memory (vips_image_copy_memory) and only then cuts the box out; scaling to cover and cutting
+        // first makes only the pixels that are kept (resize() then keeps just the box in memory).
+        case Position::Centre: return Focus{0.5, 0.5};
+        default: return std::nullopt;  // attention / entropy need the whole picture
     }
 }
 }  // namespace
@@ -977,6 +982,19 @@ Image &Image::resize(int width, int height, const ResizeOptions &in) {
         int left = std::clamp(int(std::lround(fx * tw - cw / 2.0)), 0, tw - cw);
         int top = std::clamp(int(std::lround(fy * th - ch / 2.0)), 0, th - ch);
         s_->apply("cannot crop", [&](const VImage &p) { return p.extract_area(left, top, cw, ch); });
+        if (!o.focus && o.position == Position::Centre) {
+            // as before, the centre crop is kept in memory, so the Image can still be written twice or
+            // from several threads at once (the shared-image use in tests/thread.test.cc). Only the box
+            // is kept now, made with threads() threads.
+            s_->img = guarded("cannot crop", [&] {
+                VImage in = s_->img;
+                if (s_->out.threads > 0) {
+                    in = in.copy();
+                    in.set("concurrency", s_->out.threads);
+                }
+                return in.copy_memory();
+            });
+        }
         return *this;
     }
     return resizeBox(width, height, o);
@@ -1523,6 +1541,12 @@ Image &Image::toFormat(Format f, int quality) {
     return *this;
 }
 
+Image &Image::threads(int n) {
+    checkRange(n, 0, 64, "threads");
+    s_->out.threads = n;
+    return *this;
+}
+
 Image &Image::keepMetadata(bool keep) {
     s_->keepAll = keep;
     s_->keep = MetadataKeep{};
@@ -1609,6 +1633,10 @@ std::string Image::toBuffer(Deadline deadline) const {
         if (s_->autoOrient && (keep.exif || keep.copyright) && img.get_typeof(VIPS_META_ORIENTATION)) {
             img = img.copy();
             img.set(VIPS_META_ORIENTATION, 1);
+        }
+        if (o.threads > 0) {  // the threadpool that writes this image reads it (VIPS_META_CONCURRENCY)
+            img = img.copy();
+            img.set("concurrency", o.threads);  // VIPS_META_CONCURRENCY; older libvips ignore it
         }
         auto opts = VImage::option();
         if (!s_->keepAll) {

@@ -315,6 +315,15 @@ std::printf("%d libvips threads per image\n", vipspp::concurrency());
 More threads per image make **one big image** faster; a server that already runs many images at once
 (one per request) gains less. Measured numbers: CHANGELOG 0.5.0.
 
+**Threads for one image (0.6.0):** `threads(n)` sets the libvips threads for one `toBuffer()`, without
+touching the global setting. A server can share its cores out: all of them for one request alone, 1 each
+when it is busy (imagepp 0.28.0 does this: cores / renders running).
+
+```cpp
+int n = std::max(1, cores / rendersRunningNow);
+auto webp = vipspp::Image::load(bytes).resize(400, 300).webp().threads(n).toBuffer();
+```
+
 ## Command-line example
 
 ```bash

@@ -6,6 +6,25 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25 — libvips threads for one image
+
+### Added
+- `Image::threads(n)`: libvips threads for this image's `toBuffer()` only (1..64; 0 = the global
+  `concurrency()`; anything else throws `vipspp::Error`). It sets libvips' `concurrency` hint
+  (`VIPS_META_CONCURRENCY`) on the image that is written, so the global setting stays as it is. A server
+  can give an image all its cores when it is alone and 1 thread when many renders run at once, so
+  the threads never fight over the cores. Several threads still need the fixed libvips
+  (`libvipsThreadpoolFixed()`). Older libvips ignore the hint (the global setting is used).
+
+### Changed
+- `resize(w, h)` with `Fit::Cover` and the default `Position::Centre` scales the image to cover the box
+  and cuts the box out first, as the other positions already did, and keeps only the box in memory.
+  libvips' `thumbnail(crop=centre)` made the whole scaled image in memory and then cut it: for a box
+  with another shape than the photo (1400x150 from 1920x1280) that was up to 6x the pixels. Same size and
+  centre (the cut may sit one pixel off where the overhang is odd); the Image can still be written twice
+  and from several threads at once. imagepp's cache-miss test (fill crops of random sizes): see imagepp
+  0.28.0.
+
 ## [0.5.0] - 2026-12-25 — Several libvips threads per image, on the fixed libvips
 
 The libvips threadpool race behind 0.4.1 is fixed in https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race
