@@ -327,6 +327,25 @@ int n = std::max(1, cores / rendersRunningNow);
 auto webp = vipspp::Image::load(bytes).resize(400, 300).webp().threads(n).toBuffer();
 ```
 
+## More accurate pictures (0.7.0)
+
+Two options, both off by default, so the fast path stays as it is:
+
+| Option | What it does | Cost |
+|---|---|---|
+| `ResizeOptions::linear` | scales in linear light: averages light, not sRGB numbers, so small bright details and fine patterns keep their brightness | slower (about 1.5x for a 1920x1280 JPEG to 800x600): a JPEG / WebP can't be shrunk while it is decoded |
+| `WebpOptions::smartSubsample` | sharp RGB -> YUV (libwebp sharp_yuv): truer colours at coloured edges and in small text | ~5% bigger files, ~25% slower encode |
+
+```cpp
+auto webp = vipspp::Image::load(bytes)
+                .resize(400, 300, {.linear = true})
+                .webp({.quality = 80, .smartSubsample = true})
+                .toBuffer();
+```
+
+Together (imagepp's `fl_accurate`), against a linear-light reference at q 80: SSIM 0.959 and colour
+error 3.12 dE; Thumbor 0.946 / 3.94, imaginary 0.944 / 3.97, imgproxy 0.935 / 4.21.
+
 ## Command-line example
 
 ```bash

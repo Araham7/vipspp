@@ -779,6 +779,7 @@ struct Output {
     bool progressive = false;
     bool lossless = false;
     int effort = -1;  // -1 = default
+    bool smartSubsample = false;  // WebP
     int compression = 6;
     int colours = 256;  // GIF
     double dither = 1.0;
@@ -926,11 +927,11 @@ Image &Image::resize(int width, int height, const ResizeOptions &in) {
         o.fit = Fit::Cover;
         o.withoutEnlargement = true;
     } else if (o.fit == Fit::MinimumFit) {
-        return resizeBox(width, height, ResizeOptions{.fit = Fit::Inside}, true);
+        return resizeBox(width, height, ResizeOptions{.fit = Fit::Inside, .linear = o.linear}, true);
     }
 
     if (both && o.fit == Fit::Contain) {
-        resizeBox(width, height, ResizeOptions{.fit = Fit::Inside, .withoutEnlargement = o.withoutEnlargement});
+        resizeBox(width, height, ResizeOptions{.fit = Fit::Inside, .withoutEnlargement = o.withoutEnlargement, .linear = o.linear});
         s_->img = guarded("cannot pad", [&] {
             return mapPages(s_->img, s_->pages, [&](const VImage &frame) -> VImage {
                 VImage img = toRgb(frame);
@@ -977,8 +978,8 @@ Image &Image::resize(int width, int height, const ResizeOptions &in) {
         // fitting the side that decides the scale and letting the other follow keeps the aspect ratio,
         // the same as libvips' thumbnail(crop=centre).
         if (scale == 1.0) s_->settle();
-        else if (double(width) / W >= double(height) / H) resizeBox(width, 0, ResizeOptions{.fit = Fit::Inside});
-        else resizeBox(0, height, ResizeOptions{.fit = Fit::Inside});
+        else if (double(width) / W >= double(height) / H) resizeBox(width, 0, ResizeOptions{.fit = Fit::Inside, .linear = o.linear});
+        else resizeBox(0, height, ResizeOptions{.fit = Fit::Inside, .linear = o.linear});
         int tw = s_->img.width();
         int th = s_->frameHeight();
         int cw = std::min(width, tw), ch = std::min(height, th);
@@ -1028,6 +1029,7 @@ Image &Image::resizeBox(int width, int height, const ResizeOptions &o, bool enla
         auto op = VImage::option();
         op->set("height", height > 0 ? height : VIPS_MAX_COORD)->set("size", static_cast<int>(size));
         if (cropping) op->set("crop", static_cast<int>(crop));
+        if (o.linear) op->set("linear", true);
         return op;
     };
 
@@ -1495,6 +1497,7 @@ Image &Image::webp(const WebpOptions &o) {
     s_->out.quality = o.quality;
     s_->out.lossless = o.lossless;
     s_->out.effort = o.effort;
+    s_->out.smartSubsample = o.smartSubsample;
     s_->formatChosen = true;
     return *this;
 }
@@ -1683,6 +1686,7 @@ std::string Image::toBuffer(Deadline deadline) const {
                 break;
             case Format::Webp:
                 opts->set("Q", o.quality ? o.quality : 80)->set("lossless", o.lossless)->set("effort", o.effort >= 0 ? o.effort : 4);
+                if (o.smartSubsample && !o.lossless) opts->set("smart_subsample", true);
                 blob = img.webpsave_buffer(opts);
                 break;
             case Format::Avif:

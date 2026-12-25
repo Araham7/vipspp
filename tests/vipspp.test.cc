@@ -203,6 +203,27 @@ int main() {
             check(same, "cover " + std::to_string(w) + "x" + std::to_string(h) + " of 1000x872 = libvips thumbnail crop=centre (one scale)");
         }
     }
+    // ---- 0.7.0: linear-light scaling and sharp-YUV WebP
+    {
+        // a 4x4 white spot on black, scaled 100 -> 10: averaging light keeps it far brighter than
+        // averaging sRGB numbers (16% white light is ~110 in sRGB, 16% of 255 is ~41)
+        auto dark = vips::VImage::black(100, 100, vips::VImage::option()->set("bands", 3)).cast(VIPS_FORMAT_UCHAR).copy_memory();
+        dark.draw_rect({255, 255, 255}, 48, 48, 4, 4, vips::VImage::option()->set("fill", true));
+        auto spot = dark.copy(vips::VImage::option()->set("interpretation", VIPS_INTERPRETATION_sRGB));
+        VipsBlob *b = spot.pngsave_buffer();
+        std::string png(static_cast<const char *>(VIPS_AREA(b)->data), VIPS_AREA(b)->length);
+        vips_area_unref(VIPS_AREA(b));
+        auto peak = [&](bool lin) {
+            std::string out = Image::load(png).resize(10, 10, {.linear = lin}).png().toBuffer();
+            return vips::VImage::new_from_buffer(out.data(), out.size(), "").max();
+        };
+        double g = peak(false), l = peak(true);
+        check(l > g + 30, "linear: a small bright spot stays bright (" + std::to_string(g) + " -> " + std::to_string(l) + ")");
+        check(dims(Image::load(land).resize(120, 90, {.linear = true}).toBuffer()) == std::make_pair(120, 90), "linear fill crop: exact box");
+        auto plain = Image::load(land).resize(200, 150).webp({.quality = 80}).toBuffer();
+        auto sharp = Image::load(land).resize(200, 150).webp({.quality = 80, .smartSubsample = true}).toBuffer();
+        check(metadata(sharp).format == "webp" && dims(sharp) == std::make_pair(200, 150) && sharp != plain, "WebP smartSubsample encodes (different bytes)");
+    }
     // ---- gravity / focus crops
     auto west = Image::load(split).resize(100, 100, {.position = Position::West}).png().toBuffer();
     check(dims(west) == std::make_pair(100, 100) && near(px(west, 50, 50), {255, 0, 0}), "Position::West keeps the left (red)");

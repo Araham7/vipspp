@@ -6,6 +6,18 @@ All notable changes to vipspp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25 — more accurate pictures, when asked for
+
+### Added
+- `ResizeOptions::linear`: scale in linear light (libvips `thumbnail(linear)`). It averages light, not
+  sRGB numbers, so small bright details and fine patterns keep their brightness and the result is
+  closer to the real scene. Slower (about 1.5x on a 1920x1280 JPEG to 800x600), as the JPEG / WebP
+  can't be shrunk while it is decoded. Works with every fit and crop.
+- `WebpOptions::smartSubsample`: sharp RGB -> YUV conversion (libvips `smart_subsample`, libwebp
+  sharp_yuv): truer colours at coloured edges and in small text (about 12% less colour error at the
+  same file size in our test), about 5% bigger files and about 25% slower to encode.
+- Both are off by default, so the fast path stays as it was.
+
 ## [0.6.1] - 2026-12-25 — fill crops keep the aspect ratio
 
 ### Fixed
