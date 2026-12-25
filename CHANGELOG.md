@@ -26,6 +26,12 @@ libvips: you switch it on.
 - `Config::concurrency = -1`: one libvips thread per CPU core. Values below -1 throw `vipspp::Error`.
 - README "Multi-threaded libvips": why the fork is needed, how to build it, a Mermaid diagram.
 
+### Fixed
+- Animations enlarged and cropped to fill (e.g. a 48x32 GIF to `resize(64, 64)`) failed on libvips
+  8.18+ with "smartcrop: bad extract area": each frame still carried the whole strip's `page-height`
+  and `n-pages`, which newer `thumbnail_image()` reads. Frames are now plain single images while they
+  are worked on. (Ubuntu's 8.15.1 was not affected.) Regression test.
+
 ### Tests
 - `vipspp_multithread_test` (`-DVIPSPP_TEST_MULTITHREAD=ON`, on by default on the fixed libvips):
   8 libvips threads per image, the fuzzer's corrupt GIF loaded 2,400 times from 8 application threads

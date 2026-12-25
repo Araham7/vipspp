@@ -675,6 +675,11 @@ void newTests() {
         check(throws([&] { Image::load(land, {.dpi = 5000}); }), "dpi range");
         auto anim = Image::load(gifBytes, {.allPages = true, .page = 1});
         check(anim.pages() == gi.pages - 1, "allPages from page 1: the rest of the frames");
+        {  // 0.5.0: libvips 8.18+ reads page-height in thumbnail_image(): a frame must not carry the strip's
+            auto up = Image::load(gifBytes, {.allPages = true}).resize(64, 64).gif().toBuffer();  // 48x32 -> 64x64 cover
+            auto ui = metadata(up, {.allPages = true});
+            check(ui.pages == gi.pages && ui.width == 64 && ui.height == 64, "animation enlarged + cropped to fill (cover) per frame");
+        }
         {  // a resized (shrink-on-load, read-once) layer on every frame of an animation
             auto logo = Image::load(fixture("alpha.png")).resize(Image::load(fixture("alpha.png")).width() * 3 / 2, 0);
             auto big = Image::load(gifBytes, {.allPages = true}).resize(480, 0).gif().toBuffer();  // tall frames: many tiles

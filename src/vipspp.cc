@@ -252,7 +252,14 @@ VImage mapPages(const VImage &img, int pages, F &&f) {
     int ph = img.height() / pages;
     std::vector<VImage> frames;
     frames.reserve(pages);
-    for (int i = 0; i < pages; i++) frames.push_back(f(img.extract_area(0, i * ph, img.width(), ph)));
+    for (int i = 0; i < pages; i++) {
+        // one frame is a single page: drop the strip's page-height / n-pages, or libvips 8.18+ (whose
+        // thumbnail_image() reads them) crops it as if it still held every frame ("bad extract area")
+        VImage frame = img.extract_area(0, i * ph, img.width(), ph).copy();
+        frame.remove(VIPS_META_PAGE_HEIGHT);
+        frame.remove(VIPS_META_N_PAGES);
+        frames.push_back(f(frame));
+    }
     for (auto &fr : frames)
         if (fr.width() != frames[0].width() || fr.height() != frames[0].height())
             fr = fr.thumbnail_image(frames[0].width(), VImage::option()->set("height", frames[0].height())->set("size", VIPS_SIZE_FORCE));
