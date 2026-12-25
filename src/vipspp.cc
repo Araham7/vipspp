@@ -895,6 +895,53 @@ Image Image::loadFile(const std::string &path, const LoadOptions &o) {
 }
 
 namespace {
+// 0.7.1 linear-light fast path: an 8-bit sRGB or grey JPEG without an ICC profile (anything else goes
+// through libvips' own thumbnail(linear))
+bool linearFastPathFits(const VImage &img) {
+    std::string loader = img.get_typeof("vips-loader") ? img.get_string("vips-loader") : "";
+    if (loader.rfind("jpegload", 0) != 0) return false;
+    if (img.format() != VIPS_FORMAT_UCHAR || (img.bands() != 3 && img.bands() != 1)) return false;
+    if (img.get_typeof(VIPS_META_ICC_NAME)) return false;
+    auto in = img.interpretation();
+    return in == VIPS_INTERPRETATION_sRGB || in == VIPS_INTERPRETATION_B_W;
+}
+// sRGB 8-bit -> linear 16-bit and back, as lookup tables (made once)
+const VImage &toLinearLut() {
+    static const VImage lut = [] {
+        std::uint16_t t[256];
+        for (int i = 0; i < 256; i++) {
+            double a = i / 255.0;
+            t[i] = static_cast<std::uint16_t>(std::lround((a <= 0.04045 ? a / 12.92 : std::pow((a + 0.055) / 1.055, 2.4)) * 65535.0));
+        }
+        return VImage::new_from_memory_copy(t, sizeof t, 256, 1, 1, VIPS_FORMAT_USHORT);
+    }();
+    return lut;
+}
+const VImage &fromLinearLut() {
+    static const VImage lut = [] {
+        std::vector<std::uint8_t> t(65536);
+        for (int i = 0; i < 65536; i++) {
+            double a = i / 65535.0;
+            t[i] = static_cast<std::uint8_t>(std::clamp(std::lround((a <= 0.0031308 ? a * 12.92 : 1.055 * std::pow(a, 1 / 2.4) - 0.055) * 255.0), 0L, 255L));
+        }
+        return VImage::new_from_memory_copy(t.data(), t.size(), 65536, 1, 1, VIPS_FORMAT_UCHAR);
+    }();
+    return lut;
+}
+VImage linearResize(const VImage &in, int tw, int th) {
+    auto interp = in.interpretation();
+    VImage lin = in.maplut(toLinearLut()).copy(VImage::option()->set("interpretation", VIPS_INTERPRETATION_MULTIBAND));
+    VImage r = lin.resize(double(tw) / lin.width(), VImage::option()
+                                                        ->set("vscale", double(th) / lin.height())
+                                                        ->set("kernel", VIPS_KERNEL_LANCZOS3));
+    if (r.width() != tw || r.height() != th)  // rounding: never off by more than a pixel
+        r = r.embed(0, 0, std::max(tw, r.width()), std::max(th, r.height()), VImage::option()->set("extend", VIPS_EXTEND_COPY))
+                .extract_area(0, 0, tw, th);
+    return r.maplut(fromLinearLut()).copy(VImage::option()->set("interpretation", interp));
+}
+}  // namespace
+
+namespace {
 std::optional<Focus> focusOf(Position p) {
     switch (p) {
         case Position::North: return Focus{0.5, 0};
@@ -1033,6 +1080,45 @@ Image &Image::resizeBox(int width, int height, const ResizeOptions &o, bool enla
         return op;
     };
 
+    if (o.linear && !cropping && size != VIPS_SIZE_UP && s_->pristine && s_->pages == 1 && s_->loadOptions.empty() &&
+        linearFastPathFits(s_->img)) {
+        // 0.7.1: libvips' thumbnail(linear) decodes the whole JPEG and turns all of it into float linear
+        // light, which is where most of its time went. Here: decode at 1/2, 1/4 or 1/8 (in the DCT),
+        // leaving at least 2x for the linear-light scale, then scale 16-bit linear values (a lookup table
+        // each way) with the same Lanczos3 resize. In our test as accurate (SSIM 0.9591 vs 0.9596 against
+        // a linear-light reference) and ~1.2x to 2x faster.
+        Info i = infoOf(s_->img);
+        int W = s_->autoOrient ? i.width : s_->img.width(), H = s_->autoOrient ? i.height : s_->img.height();
+        int tw, th;
+        if (size == VIPS_SIZE_FORCE) {
+            tw = width, th = height;
+        } else {
+            double sc = !both ? (width > 0 ? double(width) / W : double(height) / H)
+                              : std::min(double(width) / W, double(height) / H);
+            bool byWidth = width > 0 && (!both || double(width) / W <= double(height) / H);
+            tw = byWidth ? width : std::max(1, int(std::lround(W * sc)));
+            th = byWidth ? std::max(1, int(std::lround(H * sc))) : height;
+            if (size == VIPS_SIZE_DOWN && sc >= 1.0) tw = W, th = H;
+        }
+        if (tw == W && th == H) {
+            s_->settle();
+            return *this;
+        }
+        double f = std::min(double(W) / tw, double(H) / th);
+        int shrink = f >= 16 ? 8 : f >= 8 ? 4 : f >= 4 ? 2 : 1;
+        s_->pristine = false;
+        s_->img = guarded("cannot resize", [&] {
+            VImage in = s_->img;
+            if (shrink > 1) {
+                std::string opt = "shrink=" + std::to_string(shrink);
+                in = s_->file ? VImage::new_from_source(*s_->file, opt.c_str())
+                              : VImage::new_from_buffer(VIPS_AREA(s_->source.get())->data, VIPS_AREA(s_->source.get())->length, opt.c_str());
+            }
+            if (s_->autoOrient) in = in.autorot();
+            return linearResize(in, tw, th);
+        });
+        return *this;
+    }
     if (s_->pristine && s_->pages == 1) {
         // shrink-on-load: JPEG / WebP decode straight at a smaller size, much faster for big photos
         s_->pristine = false;

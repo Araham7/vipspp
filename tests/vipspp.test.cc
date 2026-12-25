@@ -9,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <cstdlib>
 #include <unistd.h>
 
@@ -220,6 +221,18 @@ int main() {
         double g = peak(false), l = peak(true);
         check(l > g + 30, "linear: a small bright spot stays bright (" + std::to_string(g) + " -> " + std::to_string(l) + ")");
         check(dims(Image::load(land).resize(120, 90, {.linear = true}).toBuffer()) == std::make_pair(120, 90), "linear fill crop: exact box");
+        // 0.7.1 fast path (smaller decode + 16-bit linear) = libvips' own thumbnail(linear), within rounding
+        for (auto [w, h, fit] : {std::tuple{100, 75, Fit::Inside}, std::tuple{100, 100, Fit::Cover}, std::tuple{50, 0, Fit::Inside}, std::tuple{90, 40, Fit::Fill}}) {
+            std::string mine = Image::load(land).resize(w, h, {.fit = fit, .linear = true}).png().toBuffer();
+            auto op = vips::VImage::option()->set("linear", true)->set("height", h ? h : VIPS_MAX_COORD);
+            if (fit == Fit::Cover) op->set("crop", VIPS_INTERESTING_CENTRE);
+            if (fit == Fit::Fill) op->set("size", VIPS_SIZE_FORCE);
+            auto ref = vips::VImage::thumbnail_buffer(const_cast<char *>(land.data()), land.size(), w, op);
+            auto a = vips::VImage::new_from_buffer(mine.data(), mine.size(), "");
+            bool ok = a.width() == ref.width() && a.height() == ref.height();
+            double mean = ok ? (a.cast(VIPS_FORMAT_INT) - ref.cast(VIPS_FORMAT_INT)).abs().avg() : 999;
+            check(ok && mean < 2.0, "linear fast path ~ libvips thumbnail(linear) " + std::to_string(w) + "x" + std::to_string(h) + ": mean diff " + std::to_string(mean));
+        }
         auto plain = Image::load(land).resize(200, 150).webp({.quality = 80}).toBuffer();
         auto sharp = Image::load(land).resize(200, 150).webp({.quality = 80, .smartSubsample = true}).toBuffer();
         check(metadata(sharp).format == "webp" && dims(sharp) == std::make_pair(200, 150) && sharp != plain, "WebP smartSubsample encodes (different bytes)");
